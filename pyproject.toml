@@ -25,4 +25,5 @@ where = ["src"]
 testpaths = ["tests"]
 markers = [
     "rns: starts a real rnsd shared instance and talks to it over RNS",
+    "slow: takes more than a few seconds",
 ]

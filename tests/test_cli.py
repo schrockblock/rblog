@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import rns_blog
 from rns_blog.cli import main
 from rns_blog.config import build_publisher, load_config, write_default_config
 from rns_blog.core import Blog
@@ -200,7 +201,11 @@ def fake_daemon(monkeypatch, result):
         calls.append((config_dir, rnsconfig))
         return result
 
-    monkeypatch.setitem(sys.modules, "rns_blog.daemon", types.SimpleNamespace(run=fake_run))
+    fake = types.SimpleNamespace(run=fake_run)
+    monkeypatch.setitem(sys.modules, "rns_blog.daemon", fake)
+    # Once the real module has been imported (by test_daemon), `from . import
+    # daemon` finds it as an attribute of the package, so replace that too.
+    monkeypatch.setattr(rns_blog, "daemon", fake, raising=False)
     return calls
 
 

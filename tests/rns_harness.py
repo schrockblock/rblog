@@ -176,7 +176,15 @@ def run_command(env: RnsEnv, argv: list[str], *, log_name: str | None = None,
     return process
 
 
-def _write_config(env: RnsEnv, connect_to: RnsEnv | None) -> None:
+def _write_config(env: RnsEnv, connect_to: RnsEnv | None, stamp_cost: float | None = None) -> None:
+    stamps = []
+    if stamp_cost is not None:
+        stamps = [
+            "[stamps]",
+            f"  destination_cost = {stamp_cost}",
+            f"  destination_value = {stamp_cost}",
+            "",
+        ]
     lines = [
         "[reticulum]",
         "  enable_transport = No",
@@ -190,6 +198,7 @@ def _write_config(env: RnsEnv, connect_to: RnsEnv | None) -> None:
         "[logging]",
         "  loglevel = 7",
         "",
+        *stamps,
         "[interfaces]",
     ]
     if env.listen_port is not None:
@@ -230,12 +239,16 @@ def _interface_up(env: RnsEnv, name_fragment: str) -> bool:
 
 
 def start_shared_instance(tmp_path: Path, *, name: str = "rns", listen: bool = False,
-                          connect_to: RnsEnv | None = None) -> RnsEnv:
+                          connect_to: RnsEnv | None = None,
+                          stamp_cost: float | None = None) -> RnsEnv:
     """Write a config and start `rnsd` on it; return once it accepts clients.
 
     With no keywords the instance has no interfaces. `listen=True` adds a
     TCP server interface another instance can join; `connect_to=other` joins
     `other` (which must have been started with `listen=True`).
+    `stamp_cost` sets RNS's `[stamps] destination_cost` and
+    `destination_value` for every process on this instance, so a new
+    destination's stamp takes a fraction of a second instead of tens.
     """
     if connect_to is not None and connect_to.listen_port is None:
         raise HarnessError("connect_to needs an instance started with listen=True")
@@ -253,7 +266,7 @@ def start_shared_instance(tmp_path: Path, *, name: str = "rns", listen: bool = F
     )
     env.home.mkdir(parents=True, exist_ok=True)
     env.work_dir.mkdir(parents=True, exist_ok=True)
-    _write_config(env, connect_to)
+    _write_config(env, connect_to, stamp_cost)
 
     process = run_command(env, [RNSD, "--config", env.config_dir], log_name="rnsd")
     log = lambda: env.read_log("rnsd")
