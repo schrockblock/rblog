@@ -1,3 +1,4 @@
+import sqlite3
 import threading
 
 import pytest
@@ -85,6 +86,29 @@ def test_restore_puts_back_every_field(store):
     assert store.get_post(snapshot.id) != snapshot
     store.restore_post(snapshot)
     assert store.get_post(snapshot.id) == snapshot
+
+
+def test_restore_re_creates_a_deleted_post(store):
+    post = store.insert_post("Title", "body", AUTHOR, 100.0)
+    published = store.update_post(post.id, 1, 150.0, status="published",
+                                  slug="title", first_published_at=150.0,
+                                  published_at=150.0)
+    store.delete_post(post.id)
+    store.restore_post(published)
+    assert store.get_post(post.id) == published
+    assert store.slug_in_use("title")
+
+
+def test_restore_into_slug_clash_raises_and_keeps_other_post(store):
+    post = store.insert_post("Title", "body", AUTHOR, 100.0)
+    snapshot = store.update_post(post.id, 1, 150.0, slug="title")
+    moved = store.update_post(post.id, 2, 160.0, slug="moved")
+    other = store.insert_post("Other", "other", AUTHOR, 170.0)
+    other = store.update_post(other.id, 1, 180.0, slug="title")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.restore_post(snapshot)
+    assert store.get_post(other.id) == other
+    assert store.get_post(post.id) == moved
 
 
 def test_list_orders_published_by_first_published_and_drafts_by_updated(store):

@@ -112,10 +112,22 @@ class Store:
             return self._get(post_id)
 
     def restore_post(self, post: Post) -> None:
+        """Put a post back exactly as it was, re-creating it if deleted.
+
+        Upserts on id only, so a slug now held by another post raises
+        sqlite3.IntegrityError instead of deleting that post."""
         with self._lock, self._conn:
             self._conn.execute(
-                "INSERT OR REPLACE INTO posts "
-                f"({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO posts ({_COLUMNS}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET "
+                "title = excluded.title, body = excluded.body, "
+                "status = excluded.status, slug = excluded.slug, "
+                "revision = excluded.revision, author = excluded.author, "
+                "created_at = excluded.created_at, "
+                "updated_at = excluded.updated_at, "
+                "first_published_at = excluded.first_published_at, "
+                "published_at = excluded.published_at",
                 (
                     post.id,
                     post.title,
