@@ -78,6 +78,7 @@ def test_non_announcing_destination_answers_first_path_request_from_another_inst
     assert response == b"none\n0"
 
 
+@pytest.mark.slow  # waits out RNS's 45 s path request gate: about 52 s
 def test_non_announcing_destination_answers_retried_path_request_from_another_instance(start_instance):
     # A retry inside RNS's 45 s path request gate (Transport.PATH_REQUEST_GATE_TIMEOUT)
     # is batched into the first and never leaves the author's instance, so

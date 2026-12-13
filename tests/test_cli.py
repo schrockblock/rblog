@@ -12,7 +12,7 @@ import pytest
 
 import rns_blog
 from rns_blog.cli import main
-from rns_blog.config import build_publisher, load_config, write_default_config
+from rns_blog.config import build_publisher, instance_lock, load_config, write_default_config
 from rns_blog.core import Blog
 from rns_blog.store import Store
 
@@ -116,7 +116,6 @@ def test_init_uses_dot_rns_blog_in_home_by_default(home, capsys):
     assert (home / ".rns-blog" / "identity").is_file()
     assert (home / ".rns-blog" / "config.toml").is_file()
     assert str(home / ".rns-blog") in out
-    assert not (home / ".reticulum").exists()
 
 
 def test_init_does_not_start_reticulum(cfg, capsys, home):
@@ -193,6 +192,25 @@ def test_rebuild_after_the_folder_changed(cfg, tmp_path, capsys, change):
     assert code == 0, err
     assert sorted(p.name for p in new.iterdir()) == ["hello.mu", "index.mu"]
     assert list(old.iterdir()) == []
+
+
+def test_rebuild_refuses_while_another_rns_blog_uses_the_config_dir(cfg, tmp_path, capsys):
+    init(capsys, cfg)
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    set_config(cfg, pages)
+
+    with instance_lock(load_config(cfg)):
+        code, out, err = run(capsys, "--config", str(cfg), "rebuild")
+
+    assert code == 1
+    assert err.startswith("rns-blog: ") and err.count("\n") == 1, err
+    assert "another rns-blog" in err
+    assert not (pages / "blog").exists()
+
+    code, out, err = run(capsys, "--config", str(cfg), "rebuild")
+    assert code == 0, err
+    assert (pages / "blog" / "index.mu").is_file()
 
 
 def test_rebuild_refuses_when_not_runnable(cfg, capsys):

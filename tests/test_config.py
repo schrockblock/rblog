@@ -131,6 +131,50 @@ def test_bad_blog_dir_names_the_key(tmp_path, value):
     assert "blog_dir" in error_for(tmp_path, f'blog_dir = "{value}"'.replace("\\", "\\\\"))
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["my blog", "blög", "a:b", "a*b", "tab\\there", "a;b", "~blog", "a\\nb"],
+)
+def test_blog_dir_outside_the_plain_name_set_names_the_key(tmp_path, value):
+    assert "blog_dir" in error_for(tmp_path, f'blog_dir = "{value}"')
+
+
+@pytest.mark.parametrize("value", ["my-blog", "my_blog", "Blog.2026", "notes-2"])
+def test_plain_blog_dir_is_accepted(tmp_path, value):
+    assert load(tmp_path, f'blog_dir = "{value}"').blog_dir == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [":/page/`index.mu", ":/page/in]dex.mu", ":/page/index.mu\\n", ":/page/index.mu\\r"],
+    ids=["backtick", "bracket", "newline", "return"],
+)
+def test_home_link_that_would_break_the_link_names_the_key(tmp_path, value):
+    assert "home_link" in error_for(tmp_path, f'home_link = "{value}"')
+
+
+@pytest.mark.parametrize(
+    "value", ["", "   ", "two\\nlines", "two\\rlines"],
+    ids=["empty", "blank", "newline", "return"],
+)
+def test_bad_title_names_the_key(tmp_path, value):
+    assert "title" in error_for(tmp_path, f'title = "{value}"')
+
+
+def test_relative_pages_dir_names_the_key(tmp_path):
+    message = error_for(tmp_path, 'pages_dir = "pages"')
+    assert "pages_dir" in message
+    assert "absolute" in message
+
+
+def test_duplicate_authors_are_removed_in_order(tmp_path):
+    config = load(
+        tmp_path,
+        f'authors = ["{"b" * 32}", "{AUTHOR}", "<{"B" * 32}>", "{AUTHOR}"]',
+    )
+    assert config.authors == ("b" * 32, AUTHOR)
+
+
 @pytest.mark.parametrize("key", ["cache_seconds", "listing_delay"])
 def test_negative_number_names_the_key(tmp_path, key):
     assert key in error_for(tmp_path, f"{key} = -1")

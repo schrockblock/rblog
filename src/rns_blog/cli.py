@@ -14,6 +14,7 @@ from .config import (
     build_publisher,
     check_runnable,
     config_path,
+    instance_lock,
     load_config,
     write_default_config,
 )
@@ -82,13 +83,14 @@ def _init(config_dir: Path) -> int:
 
 
 def _rebuild(config: Config) -> int:
-    check_runnable(config)
-    store = Store(config.db_path)
-    try:
-        build_publisher(config, store).rebuild()
-        count = len(store.list_posts("published"))
-    finally:
-        store.close()
+    with instance_lock(config):
+        check_runnable(config)
+        store = Store(config.db_path)
+        try:
+            build_publisher(config, store).rebuild()
+            count = len(store.list_posts("published"))
+        finally:
+            store.close()
     print(f"Wrote {count} post{'' if count == 1 else 's'} and the index to {config.out_dir}")
     return 0
 
@@ -112,13 +114,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "address":
             print(author_address(config))
             return 0
-        if args.command == "rebuild":
-            return _rebuild(config)
+        # argparse accepts no other command, so this is "rebuild".
+        return _rebuild(config)
     except (BlogError, OSError) as exc:
         print(f"rns-blog: {exc}", file=sys.stderr)
         return 1
-    parser.error(f"unknown command {args.command!r}")
-    return 2
 
 
 if __name__ == "__main__":

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
+import re
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +17,9 @@ from .store import Store
 
 DEFAULT_CONFIG_DIR = Path("~/.rns-blog")
 CONFIG_NAME = "config.toml"
+LOCK_NAME = "lock"
+
+_BLOG_DIR = re.compile(r"[A-Za-z0-9._-]+")
 
 DEFAULT_TITLE = "My blog"
 DEFAULT_PAGES_DIR = "~/.nomadnetwork/storage/pages"
@@ -47,8 +53,10 @@ authors = []
 # It must exist and be writable.
 pages_dir = "{DEFAULT_PAGES_DIR}"
 
-# The folder inside pages_dir that rns-blog writes to. A plain name: no
-# slashes, and not starting with a dot.
+# The folder inside pages_dir that rns-blog writes to. A plain name of
+# letters, digits, ".", "-" and "_", not starting with a dot. Changing it,
+# or pages_dir, after publishing moves the blog: at the next start rns-blog
+# removes its own pages from the old folder and writes them to the new one.
 blog_dir = "{DEFAULT_BLOG_DIR}"
 
 # Where the "back" link on the public index points. Empty to leave it out.
@@ -130,20 +138,29 @@ def load_config(config_dir: Path) -> Config:
         )
 
     title = _text(raw, "title", DEFAULT_TITLE)
-    pages_dir = Path(_text(raw, "pages_dir", DEFAULT_PAGES_DIR)).expanduser()
+    if not title.strip() or "\n" in title or "\r" in title:
+        raise ConfigError(f"title must be one line of text, not empty; got {title!r}")
+
+    pages_text = _text(raw, "pages_dir", DEFAULT_PAGES_DIR)
+    pages_dir = Path(pages_text).expanduser()
+    if not pages_dir.is_absolute():
+        raise ConfigError(
+            f"pages_dir must be an absolute path (it may start with ~); got {pages_text!r}"
+        )
+
+    # The link label and target end at a backtick or `]`, and micron is
+    # read one line at a time.
     home_link = _text(raw, "home_link", DEFAULT_HOME_LINK)
+    if any(c in home_link for c in "`]\n\r"):
+        raise ConfigError(
+            f"home_link must not contain a backtick, ] or a line break; got {home_link!r}"
+        )
 
     blog_dir = _text(raw, "blog_dir", DEFAULT_BLOG_DIR)
-    if (
-        not blog_dir
-        or "/" in blog_dir
-        or "\\" in blog_dir
-        or os.sep in blog_dir
-        or blog_dir.startswith(".")
-    ):
+    if not _BLOG_DIR.fullmatch(blog_dir) or blog_dir.startswith("."):
         raise ConfigError(
-            f"blog_dir must be a plain folder name, not empty, without a "
-            f"slash and not starting with a dot; got {blog_dir!r}"
+            "blog_dir must be a plain folder name of letters, digits, '.', '-' "
+            f"and '_', not starting with a dot; got {blog_dir!r}"
         )
 
     cache_seconds = _seconds(raw, "cache_seconds", DEFAULT_CACHE_SECONDS)
@@ -157,11 +174,13 @@ def load_config(config_dir: Path) -> Config:
     authors = []
     for entry in authors_raw:
         try:
-            authors.append(normalise_author(entry))
+            author = normalise_author(entry)
         except BlogError:
             raise ConfigError(
                 f"authors: {entry!r} is not an identity hash (32 hex characters)"
             ) from None
+        if author not in authors:
+            authors.append(author)
 
     return Config(
         config_dir=config_dir,
@@ -215,6 +234,28 @@ def check_runnable(config: Config) -> None:
         build_publisher(config, store).check_folder()
     finally:
         store.close()
+
+
+@contextmanager
+def instance_lock(config: Config):
+    """Hold an advisory lock on a file in the config directory for as long
+    as the block runs, so one `run` or `rebuild` at a time uses a config
+    directory. Raises ConfigError at once if another holds it. The lock goes
+    with the process, so a daemon that is killed leaves nothing to clean
+    up."""
+    path = config.config_dir / LOCK_NAME
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ConfigError(
+                f"another rns-blog (a running daemon or a rebuild) is using "
+                f"{config.config_dir}; stop it first"
+            ) from None
+        yield
+    finally:
+        os.close(fd)
 
 
 def author_address(config: Config) -> str:

@@ -53,9 +53,11 @@ from rns_harness import (
     run_command,
     start_shared_instance,
 )
-from rns_blog.config import build_publisher, load_config
+from rns_blog import daemon as blog_daemon
+from rns_blog.config import build_publisher, instance_lock, load_config
 from rns_blog.core import Blog
 from rns_blog.daemon import BlogServer, address_needs_preparing, make_handler
+from rns_blog.errors import ConfigError
 from rns_blog.store import Store
 
 RNS_BLOG = BIN_DIR / "rns-blog"
@@ -273,6 +275,174 @@ def test_publisher_tick_waits_for_a_request_in_progress():
 
     assert publisher.ticks == 1
     assert overlap.most_inside == 1
+
+
+# --- shutdown --------------------------------------------------------------------
+
+
+class ClosableStore:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class CountingPublisher:
+    def __init__(self):
+        self.ticks = 0
+
+    def tick(self):
+        self.ticks += 1
+        return False
+
+
+def test_request_after_close_gets_the_error_page_and_touches_nothing():
+    pages = RecordingPages()
+    publisher = CountingPublisher()
+    server = BlogServer(pages, publisher)
+    store = ClosableStore()
+
+    server.close(store)
+    response = call(server.handler, identity=RNS.Identity())
+
+    assert store.closed
+    assert response.decode("utf-8").startswith("#!c=0\n")
+    assert "went wrong" in response.decode("utf-8")
+    assert pages.calls == []
+    assert server.tick() is False
+    assert publisher.ticks == 0
+
+
+@pytest.fixture
+def rns_log(monkeypatch):
+    lines = []
+    monkeypatch.setattr(RNS, "log", lambda message, level=RNS.LOG_NOTICE, *a, **k: lines.append((level, message)))
+    return lines
+
+
+def test_failed_teardown_is_logged(monkeypatch, rns_log):
+    def broken_exit_handler():
+        raise RuntimeError("socket already gone")
+
+    monkeypatch.setattr(RNS.Reticulum, "exit_handler", staticmethod(broken_exit_handler))
+    monkeypatch.setattr(RNS, "exit_called", False, raising=False)
+
+    blog_daemon._stop_reticulum()
+
+    errors = [m for level, m in rns_log if level == RNS.LOG_ERROR]
+    assert len(errors) == 1
+    assert "Reticulum" in errors[0] and "socket already gone" in errors[0]
+
+
+def test_missing_exit_called_is_warned(monkeypatch, rns_log):
+    monkeypatch.setattr(RNS.Reticulum, "exit_handler", staticmethod(lambda: None))
+    monkeypatch.delattr(RNS, "exit_called", raising=False)
+
+    blog_daemon._stop_reticulum()
+
+    warnings_logged = [m for level, m in rns_log if level == RNS.LOG_WARNING]
+    assert len(warnings_logged) == 1
+    assert "exit_called" in warnings_logged[0]
+
+
+def make_runnable_config(tmp_path: Path) -> Path:
+    author = RNS.Identity()
+    identity = tmp_path / "daemon-identity"
+    RNS.Identity().to_file(str(identity))
+    config_dir, _ = write_blog_config(tmp_path, author, identity_file=identity)
+    return config_dir
+
+
+def test_store_is_closed_before_reticulum_is_taken_down(tmp_path, monkeypatch):
+    config_dir = make_runnable_config(tmp_path)
+    order = []
+    real_close = BlogServer.close
+    monkeypatch.setattr(blog_daemon, "_start_reticulum", lambda rnsconfig: order.append("start"))
+    monkeypatch.setattr(blog_daemon, "_serve", lambda *args: order.append("serve") or 0)
+    monkeypatch.setattr(blog_daemon, "_stop_reticulum", lambda: order.append("stop"))
+    monkeypatch.setattr(BlogServer, "close", lambda self, store: order.append("close") or real_close(self, store))
+
+    assert blog_daemon.run(config_dir) == 0
+
+    assert order == ["start", "serve", "close", "stop"]
+
+
+# --- the index timer ---------------------------------------------------------------
+
+
+class SteppingClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_index_timer_logs_a_failure_once_and_retries_at_an_interval():
+    clock = SteppingClock()
+    logged = []
+    calls = []
+    failing = [True]
+
+    def tick():
+        calls.append(clock.now)
+        if failing[0]:
+            raise OSError("disk full")
+        return False
+
+    timer = blog_daemon._IndexTimer(tick, clock=clock, log=lambda m, level: logged.append((level, m)))
+    for _ in range(301):
+        timer.run()
+        clock.now += 1
+
+    # Guard: one try at the start and one per retry interval, not one a second.
+    interval = blog_daemon.INDEX_RETRY_INTERVAL
+    assert calls == [1000.0 + n * interval for n in range(int(300 // interval) + 1)]
+    assert len(logged) == 1
+    assert logged[0][0] == RNS.LOG_ERROR and "disk full" in logged[0][1]
+
+    failing[0] = False
+    clock.now = calls[-1] + interval
+    timer.run()
+    timer.run()
+    clock.now += 1
+    timer.run()
+
+    # Healthy again: every run ticks.
+    assert len(calls) == int(300 // interval) + 1 + 3
+    assert len(logged) == 2 and "again" in logged[1][1]
+
+
+def test_index_timer_ticks_every_time_while_healthy():
+    clock = SteppingClock()
+    calls = []
+    timer = blog_daemon._IndexTimer(lambda: calls.append(clock.now), clock=clock, log=lambda m, level: None)
+    for _ in range(5):
+        timer.run()
+        clock.now += 1
+
+    assert len(calls) == 5
+
+
+# --- one daemon per config directory --------------------------------------------------
+
+
+def test_run_refuses_while_another_holds_the_config_dir(tmp_path, monkeypatch):
+    config_dir = make_runnable_config(tmp_path)
+    started = []
+    monkeypatch.setattr(blog_daemon, "_start_reticulum", lambda rnsconfig: started.append(1))
+    monkeypatch.setattr(blog_daemon, "_serve", lambda *args: 0)
+    monkeypatch.setattr(blog_daemon, "_stop_reticulum", lambda: None)
+
+    with instance_lock(load_config(config_dir)):
+        with pytest.raises(ConfigError) as caught:
+            blog_daemon.run(config_dir)
+    assert "another rns-blog" in str(caught.value)
+    assert started == []
+
+    assert blog_daemon.run(config_dir) == 0  # released
+    assert started == [1]
 
 
 # --- RNS with and without destination stamps -----------------------------------
@@ -536,6 +706,31 @@ def test_sigterm_exits_zero(daemon, signum):
     assert daemon.process.wait(timeout=STOP_TIMEOUT) == 0
     log = daemon.env.read_log("daemon")
     assert "Traceback" not in log, log
+
+
+@pytest.mark.rns
+@pytest.mark.slow
+def test_rebuild_and_second_run_refuse_while_the_daemon_runs(daemon):
+    index = daemon.out_dir / "index.mu"
+    before = index.read_bytes()
+    home = daemon.env.root / "home"
+    home.mkdir(exist_ok=True)
+
+    for command in (["rebuild"], ["run", "--rnsconfig", str(daemon.env.config_dir)]):
+        result = subprocess.run(
+            [RNS_BLOG, "--config", daemon.config_dir, *command],
+            env={"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONSAFEPATH": "1"},
+            capture_output=True, timeout=30,
+        )
+        stderr = result.stderr.decode("utf-8")
+        assert result.returncode == 1, (command, stderr)
+        assert stderr.startswith("rns-blog: ") and stderr.count("\n") == 1, stderr
+        assert "another rns-blog" in stderr
+
+    assert index.read_bytes() == before
+    assert daemon.process.poll() is None
+    page = daemon.get("/page/index.mu", {"var_c": "1"}).decode("utf-8")
+    assert ">>Drafts" in page
 
 
 @pytest.mark.rns

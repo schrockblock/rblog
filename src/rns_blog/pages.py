@@ -88,6 +88,10 @@ def _sentence(message: str) -> str:
     return message if message[-1] in ".!?" else message + "."
 
 
+def _insert_point(after_line: int) -> str:
+    return "at the top" if after_line == 0 else f"after line {after_line}"
+
+
 def _strings(data: object, prefix: str) -> dict[str, str]:
     if not isinstance(data, dict):
         return {}
@@ -200,8 +204,7 @@ class AuthorPages:
             post = self._blog.edit_line(who, post_id, revision, line_no, text_value)
             return self._edit_screen(post, f"Line {line_no} saved.")
         post = self._blog.insert_line(who, post_id, revision, line_no, text_value)
-        where = "at the top" if line_no == 0 else f"after line {line_no}"
-        return self._edit_screen(post, f"Inserted {where}.")
+        return self._edit_screen(post, f"Inserted {_insert_point(line_no)}.")
 
     def _recover(self, exc: BlogError, path: str, v: dict, who: str) -> str:
         """The screen to show after an error: the post as it is now if the
@@ -368,9 +371,8 @@ class AuthorPages:
         return self._page(lines)
 
     def _line_insert_screen(self, post: Post, after_line: int) -> str:
-        where = "at the top" if after_line == 0 else f"after line {after_line}"
         lines = [
-            f">>Insert {where} of {self._label(post)}",
+            f">>Insert {_insert_point(after_line)} of {self._label(post)}",
             f"`<{LINE_SIZE}|text`>",
             render.DEPTH_RESET,
             "",
