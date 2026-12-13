@@ -3,7 +3,10 @@
 #   systemctl daemon-reload
 #   systemctl enable --now rns-blog
 #
-# Edit User, the paths and ExecStart to match your install. This assumes an
+# Edit User and the four paths (HOME, the rns-blog command, the config
+# directory and the Reticulum config directory) to match your install. For a
+# virtual environment, the command is <venv>/bin/rns-blog; `command -v
+# rns-blog` with the venv active prints it. This assumes an
 # rnsd.service unit that runs the shared Reticulum instance. If NomadNet runs
 # the shared instance instead, change After= and Requires= to its unit.
 
@@ -17,8 +20,11 @@ Type=simple
 User=reticulum
 Environment=HOME=/home/reticulum
 ExecStart=/usr/local/bin/rns-blog --config /home/reticulum/.rns-blog run --rnsconfig /home/reticulum/.reticulum
-Restart=on-failure
-RestartSec=5
+# Always, not on-failure: when the shared instance's socket fails, RNS ends
+# the process with exit code 0, which on-failure would not restart.
+# systemctl stop still stops it for good.
+Restart=always
+RestartSec=10
 # The daemon stops on SIGTERM within a few seconds. While it is preparing its
 # address on first start it cancels that first. Allow 30 s before SIGKILL.
 TimeoutStopSec=30

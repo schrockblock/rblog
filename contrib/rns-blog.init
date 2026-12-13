@@ -3,15 +3,17 @@
 # Not tested on a device. Copy to /etc/init.d/rns-blog, make it executable,
 # then run: /etc/init.d/rns-blog enable && /etc/init.d/rns-blog start
 #
-# Edit CONFIG_DIR and RNS_CONFIG_DIR to match your install.
+# Edit PROG, CONFIG_DIR and RNS_CONFIG_DIR to match your install. PROG is
+# where pip put the rns-blog command: run `command -v rns-blog` (with the
+# virtual environment active, if you used one).
 
 USE_PROCD=1
 
 # rns-blog attaches to a running shared Reticulum instance and refuses to
 # start without one, so it must start after rnsd. procd orders by START
-# number: give rnsd a lower number than this one, or raise this one. If the
-# daemon starts first it exits with an error and procd restarts it, so it
-# still comes up, just after a delay.
+# number, so this starts after rnsd only if rnsd's init script has a lower
+# START than 99. If the daemon starts first it exits with an error and procd
+# restarts it, so it still comes up, just after a delay.
 START=99
 STOP=10
 
@@ -24,9 +26,13 @@ start_service() {
 	procd_set_param command "$PROG" --config "$CONFIG_DIR" run --rnsconfig "$RNS_CONFIG_DIR"
 	# The default pages_dir in config.toml starts with ~, so HOME must be set.
 	procd_set_param env HOME=/root
-	# Restart after a crash: wait 5 s, and give up if it crashes 5 times in
-	# an hour.
-	procd_set_param respawn 3600 5 5
+	# Restart whenever it exits, whatever the exit code (procd's plain
+	# respawn does not look at it; RNS ends the process with code 0 when the
+	# shared instance's socket fails), 10 s after it stopped. The last 0
+	# means never give up: at boot rnsd may take longer to start than a
+	# limited number of retries would cover. Read from procd's
+	# service/instance.c, not checked on a device.
+	procd_set_param respawn 3600 10 0
 	# On stop the daemon finishes its current request, detaches from rnsd and
 	# exits, normally within a few seconds. If it is still preparing its
 	# address on first start it cancels that first. procd sends SIGKILL after

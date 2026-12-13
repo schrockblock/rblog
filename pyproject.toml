@@ -12,7 +12,9 @@ license-files = ["LICENSE"]
 # authors: left for the owner to fill in, for example
 # authors = [{ name = "Your Name", email = "you@example.com" }]
 requires-python = ">=3.11"
-dependencies = ["rns"]
+# The oldest RNS the code was checked against, by reading its source, is
+# 1.4.1; tests run on 1.6.2.
+dependencies = ["rns>=1.4"]
 
 [project.urls]
 # Placeholder: replace OWNER before publishing.
