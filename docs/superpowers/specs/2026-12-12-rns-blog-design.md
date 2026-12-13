@@ -354,6 +354,34 @@ kilobytes arrives intact in a request; and whether a non-announcing
 destination is reachable. If any is false, stop and report rather than work
 around it.
 
+## Amendments after confirming the constraints (2026-12-13)
+
+Task 1 checked the constraints against NomadNet 1.5.2 and RNS 1.6.2; the
+evidence is in `docs/verified-constraints.md`. Where this section and the
+text above disagree, this section wins. *(Assistant's rulings.)*
+
+- **Pre-fill rule.** A pre-filled field value breaks only on `>` and a line
+  break. Backticks and `|` are safe. So a line, or a title, is pre-filled
+  unless it contains `>`; otherwise it is shown as text above an empty field
+  and retyped. Most formatted micron lines can now be pre-filled.
+- **Titles.** A stored title has line breaks turned into spaces, backticks
+  removed, and `[` and `]` replaced by `(` and `)`, because a link label
+  ends at the first `]` or backtick. `>` is kept.
+- **Announcing.** A destination that has never announced is not reachable
+  on first contact from another instance. The daemon therefore always
+  announces at startup and every 6 hours, with the blog title as the
+  announce name. The `announce` config key is removed. The author address
+  will appear in NomadNet clients' announce lists as a node; it still shows
+  nothing to anyone who is not an author.
+- **Address preparation.** RNS 1.6 requires a one-time proof-of-work stamp
+  per destination before it answers path requests or announces: about 16
+  seconds on a desktop, expected to be minutes on a router. The daemon
+  prepares it at startup when the installed RNS needs one, says so, and says
+  when the address becomes reachable. It must also run on older RNS that has
+  no stamps.
+- **Deleted pages.** NomadNet gives no "not found" for a deleted post's
+  address until its next rescan; the request times out. Accepted.
+
 ## Left to the builder
 
 Module layout, page names and link-variable names, the micron styling of
