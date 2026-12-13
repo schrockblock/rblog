@@ -82,6 +82,8 @@ OPERATIONS = {
     "unpublish": lambda b, who, p: b.unpublish(who, p.id, p.revision),
     "delete": lambda b, who, p: b.delete(who, p.id, p.revision),
     "get": lambda b, who, p: b.get(who, p.id),
+    "get_line": lambda b, who, p: b.get_line(who, p.id, p.revision, 1),
+    "check_insert_point": lambda b, who, p: b.check_insert_point(who, p.id, p.revision, 0),
     "list_posts": lambda b, who, p: b.list_posts(who, "published"),
 }
 
@@ -246,6 +248,34 @@ def test_delete_line_out_of_range_is_invalid(blog, store, draft):
         with pytest.raises(Invalid):
             blog.delete_line(AUTHOR, draft.id, draft.revision, line_no)
     assert store.get_post(draft.id) == draft
+
+
+def test_get_line_returns_the_line_and_checks_revision_and_range(blog, store, draft):
+    assert blog.get_line(AUTHOR, draft.id, draft.revision, 1) == (draft, "one")
+    assert blog.get_line(AUTHOR, draft.id, draft.revision, 3) == (draft, "three")
+    for line_no in (0, 4, -1):
+        with pytest.raises(Invalid, match=f"there is no line {line_no}"):
+            blog.get_line(AUTHOR, draft.id, draft.revision, line_no)
+    current = blog.set_title(AUTHOR, draft.id, draft.revision, "Changed")
+    with pytest.raises(StaleRevision):
+        blog.get_line(AUTHOR, draft.id, draft.revision, 1)
+    with pytest.raises(NotFound):
+        blog.get_line(AUTHOR, 999, 1, 1)
+    assert store.get_post(draft.id) == current
+
+
+def test_check_insert_point_checks_revision_and_range(blog, store, draft):
+    assert blog.check_insert_point(AUTHOR, draft.id, draft.revision, 0) == draft
+    assert blog.check_insert_point(AUTHOR, draft.id, draft.revision, 3) == draft
+    for after in (-1, 4):
+        with pytest.raises(Invalid, match=f"cannot insert after line {after}"):
+            blog.check_insert_point(AUTHOR, draft.id, draft.revision, after)
+    current = blog.set_title(AUTHOR, draft.id, draft.revision, "Changed")
+    with pytest.raises(StaleRevision):
+        blog.check_insert_point(AUTHOR, draft.id, draft.revision, 0)
+    with pytest.raises(NotFound):
+        blog.check_insert_point(AUTHOR, 999, 1, 0)
+    assert store.get_post(draft.id) == current
 
 
 def test_append_adds_lines_after_the_last(blog, draft):

@@ -287,10 +287,20 @@ class World:
     def links(self, page: str) -> list[Link]:
         return MicronLinks.parse(page).links
 
-    def link(self, page: str, label: str) -> Link:
+    def link(self, page: str, label: str, nth: int | None = None) -> Link:
+        """The link labelled `label`. With `nth`, the nth such link (from 1)
+        in page order, for screens that repeat a label, such as one Edit
+        link per line; without it, there must be exactly one."""
         matches = [link for link in self.links(page) if link.label == label]
+        labels = [link.label for link in self.links(page)]
+        if nth is not None:
+            if not 1 <= nth <= len(matches):
+                raise AssertionError(
+                    f"no link number {nth} labelled {label!r}, found {len(matches)}; "
+                    f"links on the page: {labels}"
+                )
+            return matches[nth - 1]
         if len(matches) != 1:
-            labels = [link.label for link in self.links(page)]
             raise AssertionError(
                 f"expected one link labelled {label!r}, found {len(matches)}; "
                 f"links on the page: {labels}"
@@ -298,10 +308,15 @@ class World:
         return matches[0]
 
     def follow(
-        self, page: str, label: str, who: str | None = AUTHOR, fields: dict | None = None
+        self,
+        page: str,
+        label: str,
+        who: str | None = AUTHOR,
+        fields: dict | None = None,
+        nth: int | None = None,
     ) -> str:
         typed = dict(fields or {})
-        link = self.link(page, label)
+        link = self.link(page, label, nth)
         names = {f.name for f in MicronLinks.parse(page).fields}
         unknown = set(typed) - names
         if unknown:

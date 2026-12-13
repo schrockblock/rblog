@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = ["rns"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "nomadnet"]
 
 [project.scripts]
 rns-blog = "rns_blog.cli:main"

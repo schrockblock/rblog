@@ -150,13 +150,22 @@ class Blog:
         lines = split_lines(post.body) + _text_lines(text)
         return self._update(post, body="\n".join(lines))
 
+    @staticmethod
+    def _check_line(lines: list[str], line_no: int) -> None:
+        if not 1 <= line_no <= len(lines):
+            raise Invalid(f"there is no line {line_no}")
+
+    @staticmethod
+    def _check_insert(lines: list[str], after_line: int) -> None:
+        if not 0 <= after_line <= len(lines):
+            raise Invalid(f"cannot insert after line {after_line}")
+
     def edit_line(
         self, who, post_id: int, revision: int, line_no: int, text: str
     ) -> Post:
         post = self._current(who, post_id, revision)
         lines = split_lines(post.body)
-        if not 1 <= line_no <= len(lines):
-            raise Invalid(f"there is no line {line_no}")
+        self._check_line(lines, line_no)
         lines[line_no - 1 : line_no] = _text_lines(text)
         return self._update(post, body="\n".join(lines))
 
@@ -165,16 +174,14 @@ class Blog:
     ) -> Post:
         post = self._current(who, post_id, revision)
         lines = split_lines(post.body)
-        if not 0 <= after_line <= len(lines):
-            raise Invalid(f"cannot insert after line {after_line}")
+        self._check_insert(lines, after_line)
         lines[after_line:after_line] = _text_lines(text)
         return self._update(post, body="\n".join(lines))
 
     def delete_line(self, who, post_id: int, revision: int, line_no: int) -> Post:
         post = self._current(who, post_id, revision)
         lines = split_lines(post.body)
-        if not 1 <= line_no <= len(lines):
-            raise Invalid(f"there is no line {line_no}")
+        self._check_line(lines, line_no)
         del lines[line_no - 1]
         return self._update(post, body="\n".join(lines))
 
@@ -253,6 +260,24 @@ class Blog:
         post = self._store.get_post(post_id)
         if post is None:
             raise NotFound(f"no post {post_id}")
+        return post
+
+    def get_line(
+        self, who, post_id: int, revision: int, line_no: int
+    ) -> tuple[Post, str]:
+        """The post and its line `line_no`, checked as `edit_line` would
+        check them, so a screen can offer the edit before it is made."""
+        post = self._current(who, post_id, revision)
+        lines = split_lines(post.body)
+        self._check_line(lines, line_no)
+        return post, lines[line_no - 1]
+
+    def check_insert_point(
+        self, who, post_id: int, revision: int, after_line: int
+    ) -> Post:
+        """The post, checked as `insert_line` would check it."""
+        post = self._current(who, post_id, revision)
+        self._check_insert(split_lines(post.body), after_line)
         return post
 
     def list_posts(self, who, status: str) -> list[Post]:

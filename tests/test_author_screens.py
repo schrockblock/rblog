@@ -6,17 +6,32 @@ docs/scenario-matrix.md."""
 
 import re
 import types
+import warnings
 
 import pytest
 
-from conftest import AUTHOR, BLOG_TITLE, LISTING_DELAY, STRANGER, MicronLinks, request_for
+from conftest import (
+    AUTHOR,
+    BLOG_TITLE,
+    LISTING_DELAY,
+    OTHER_AUTHOR,
+    STRANGER,
+    MicronLinks,
+    request_for,
+)
 from rns_blog import render
 from rns_blog.pages import PATHS
 
 INDEX = "/page/index.mu"
 NEW = "/page/new.mu"
 POST = "/page/post.mu"
+EDIT = "/page/edit.mu"
+LINE = "/page/line.mu"
 DELETE = "/page/delete.mu"
+
+LINE_RETYPE = "This line contains > and cannot be pre-filled. Retype it below."
+TITLE_RETYPE = "This title contains > and cannot be pre-filled. Retype it below."
+NOTHING_CHANGED = "Nothing was changed; this is how the post is now."
 
 # Task 5's actions, Task 6's, and one nobody uses.
 ACTIONS = [
@@ -42,10 +57,17 @@ def state(world):
     return sorted(posts, key=lambda p: p.id), world.files()
 
 
-def create(world, title="Hello World", body="first line\nsecond line"):
-    """Create a draft through the new-post screen; return the response."""
+def edit_screen(world, title="Hello World", body="first line\nsecond line"):
+    """Create a draft through the new-post screen; return the response, which
+    is the edit screen."""
     form = world.get(NEW, c=0)
     return world.follow(form, "Save draft", fields={"title": title, "body": body})
+
+
+def create(world, title="Hello World", body="first line\nsecond line"):
+    """Create a draft through the new-post screen; return its post view,
+    reached by the edit screen's View link."""
+    return world.follow(edit_screen(world, title, body), "View")
 
 
 def only_post(world):
@@ -479,6 +501,514 @@ def test_delete_of_published_post_removes_its_file(world):
     assert "hello-world" not in files["blog/index.mu"]
 
 
+# --- the edit screen and the line screen -----------------------------------------------
+
+
+def field_list(page):
+    """The page's text fields as NomadNet finds them: (name, width, rows,
+    pre-filled value)."""
+    return [(f.name, f.width, f.rows, f.value) for f in MicronLinks.parse(page).fields]
+
+
+def literal_blocks(page):
+    """The text of each literal block, line by line, as NomadNet shows it."""
+    blocks, current = [], None
+    for line in page.split("\n"):
+        if line == render.LITERAL:
+            if current is None:
+                current = []
+            else:
+                blocks.append(current)
+                current = None
+        elif current is not None:
+            current.append(render.LITERAL if line == "\\" + render.LITERAL else line)
+    return blocks
+
+
+def numbered_lines(page):
+    """The body as the edit screen shows it: [(number, text)], read from each
+    "Line N" followed by a one-line literal block, or by "(blank)"."""
+    lines = page.split("\n")
+    shown = []
+    for i, line in enumerate(lines):
+        match = re.fullmatch(r"Line (\d+)", line)
+        if not match:
+            continue
+        if lines[i + 1] == "(blank)":
+            shown.append((int(match.group(1)), ""))
+            continue
+        assert lines[i + 1] == render.LITERAL and lines[i + 3] == render.LITERAL, lines[i : i + 4]
+        text = lines[i + 2]
+        shown.append((int(match.group(1)), render.LITERAL if text == "\\" + render.LITERAL else text))
+    return shown
+
+
+def labels(world, page):
+    return [link.label for link in world.links(page)]
+
+
+def save_line(world, edit, label, typed, nth=None):
+    """Open the line screen by `label` and save `typed` from it."""
+    line_screen = world.follow(edit, label, nth=nth)
+    return world.follow(line_screen, "Save", fields={"text": typed})
+
+
+def test_create_answers_with_the_edit_screen(world):
+    page = edit_screen(world, "Hello World", "first line\nsecond line")
+
+    assert "Draft saved." in top(page)
+    assert numbered_lines(page) == [(1, "first line"), (2, "second line")]
+    assert field_list(page)[0] == ("title", 40, 1, "Hello World")
+
+
+def test_edit_screen_lists_lines_with_numbers(world):
+    body = "\n".join([
+        "first",
+        "`!bold`! and `[a link`:/page/x.mu`k=1]",
+        "",
+        "-not a divider",
+        "`=",
+        "`<20|sneaky`a field>",
+        "#not a comment",
+    ])
+
+    page = edit_screen(world, "Hello World", body)
+
+    # Every line, numbered, exactly as typed: no markup takes effect.
+    assert numbered_lines(page) == [
+        (1, "first"),
+        (2, "`!bold`! and `[a link`:/page/x.mu`k=1]"),
+        (3, ""),
+        (4, "-not a divider"),
+        (5, "`="),
+        (6, "`<20|sneaky`a field>"),
+        (7, "#not a comment"),
+    ]
+    # No link or field comes from the body.
+    assert labels(world, page) == [
+        "Save title",
+        "Insert at top",
+        *["Edit", "Delete", "Insert after"] * 7,
+        "Append",
+        "Replace whole body",
+        "View",
+        "Dashboard",
+    ]
+    assert field_list(page) == [
+        ("title", 40, 1, "Hello World"),
+        ("text", 40, 6, ""),
+        ("body", 40, 12, ""),
+    ]
+
+
+def test_title_field_is_prefilled_and_saves(world):
+    page = edit_screen(world, "Hello World")
+    assert field_list(page)[0] == ("title", 40, 1, "Hello World")
+    assert TITLE_RETYPE not in page
+
+    page = world.follow(page, "Save title", fields={"title": "New Title"})
+
+    assert "Title saved." in top(page)
+    assert only_post(world).title == "New Title"
+    assert field_list(page)[0] == ("title", 40, 1, "New Title")
+
+
+def test_title_with_gt_is_not_prefilled(world):
+    page = edit_screen(world, "Less > more")
+
+    assert field_list(page)[0] == ("title", 40, 1, "")
+    assert "Current title: Less > more" in page.split("\n")
+    assert TITLE_RETYPE in page.split("\n")
+    page = world.follow(page, "Save title", fields={"title": "Less > most"})
+    assert "Title saved." in top(page)
+    assert only_post(world).title == "Less > most"
+    assert "Current title: Less > most" in page.split("\n")
+
+
+def assert_line_is_prefilled(world, body, nth, line):
+    edit = edit_screen(world, "Hello World", body)
+
+    page = world.follow(edit, "Edit", nth=nth)
+
+    assert field_list(page) == [("text", 60, 1, line)]
+    assert LINE_RETYPE not in page
+    assert literal_blocks(page) == []
+    assert f"Line {nth} of Hello World" in page
+    return page
+
+
+def test_plain_line_is_prefilled(world):
+    assert_line_is_prefilled(world, "first\nplain words here\nlast", 2, "plain words here")
+
+
+def test_line_with_backtick_is_prefilled(world):
+    assert_line_is_prefilled(world, "first\nsome `!bold`! words", 2, "some `!bold`! words")
+
+
+def test_line_with_pipe_is_prefilled(world):
+    assert_line_is_prefilled(world, "a | b | c\nlast", 1, "a | b | c")
+
+
+def test_blank_line_is_prefilled_empty(world):
+    assert_line_is_prefilled(world, "first\n\nlast", 2, "")
+
+
+def test_line_with_gt_is_not_prefilled(world):
+    edit = edit_screen(world, "Hello World", "first\n>A heading\nlast")
+
+    page = world.follow(edit, "Edit", nth=2)
+
+    assert literal_blocks(page) == [[">A heading"]]
+    assert LINE_RETYPE in page.split("\n")
+    assert field_list(page) == [("text", 60, 3, "")]
+    page = world.follow(page, "Save", fields={"text": ">A new heading"})
+    assert "Line 2 saved." in top(page)
+    assert only_post(world).body == "first\n>A new heading\nlast"
+
+
+def test_prefilled_line_saved_unchanged_is_byte_identical(world, nomadnet_parser):
+    line = "Some `!bold`! | `[a link`:/page/x.mu`k=v|j=2] \\ `*it`*\tand `Ff00red`f end "
+    body = f"first\n{line}\nlast"
+    edit = edit_screen(world, "Hello World", body)
+    page = world.follow(edit, "Edit", nth=2)
+    assert field_list(page) == [("text", 60, 1, line)]
+    # The real NomadNet parser pre-fills the same value.
+    assert nomadnet_parser(page, {})[1] == [("text", line)]
+
+    page = world.follow(page, "Save")
+
+    assert "Line 2 saved." in top(page)
+    assert only_post(world).body == body
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="known issue: NomadNet's strip_modifiers drops combining marks from the "
+    "whole page, so a pre-filled value loses them (docs/scenario-matrix.md)",
+)
+def test_prefilled_line_with_combining_mark_loses_it_known_issue(world):
+    strip_modifiers = import_nomadnet().strip_modifiers
+
+    body = "first\ncafé au lait"
+    edit = edit_screen(world, "Hello World", body)
+    page = strip_modifiers(world.follow(edit, "Edit", nth=2)) + "\n"
+
+    world.follow(page, "Save")
+
+    assert only_post(world).body == body
+
+
+def test_edit_first_line(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+
+    page = save_line(world, edit, "Edit", "uno", nth=1)
+
+    assert "Line 1 saved." in top(page)
+    assert only_post(world).body == "uno\ntwo\nthree"
+    assert numbered_lines(page) == [(1, "uno"), (2, "two"), (3, "three")]
+
+
+def test_edit_last_line(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+
+    page = save_line(world, edit, "Edit", "tres", nth=3)
+
+    assert "Line 3 saved." in top(page)
+    assert only_post(world).body == "one\ntwo\ntres"
+
+
+def test_edit_only_line(world):
+    edit = edit_screen(world, body="only")
+
+    page = save_line(world, edit, "Edit", "solo", nth=1)
+
+    assert "Line 1 saved." in top(page)
+    assert only_post(world).body == "solo"
+    assert numbered_lines(page) == [(1, "solo")]
+
+
+def test_edit_with_multiline_text_splices_lines(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+
+    page = save_line(world, edit, "Edit", "dos\ndos y medio", nth=2)
+
+    assert only_post(world).body == "one\ndos\ndos y medio\nthree"
+    assert numbered_lines(page) == [(1, "one"), (2, "dos"), (3, "dos y medio"), (4, "three")]
+
+
+def test_blank_save_keeps_line_as_blank(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+
+    page = save_line(world, edit, "Edit", "", nth=2)
+
+    assert "Line 2 saved." in top(page)
+    assert only_post(world).body == "one\n\nthree"
+    assert numbered_lines(page) == [(1, "one"), (2, ""), (3, "three")]
+
+
+def test_insert_at_top(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+    line_screen = world.follow(edit, "Insert at top")
+    assert field_list(line_screen) == [("text", 60, 3, "")]
+
+    page = world.follow(line_screen, "Save", fields={"text": "zero"})
+
+    assert "Inserted at the top." in top(page)
+    assert only_post(world).body == "zero\none\ntwo\nthree"
+
+
+def test_insert_after_last(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+
+    page = save_line(world, edit, "Insert after", "four", nth=3)
+
+    assert "Inserted after line 3." in top(page)
+    assert only_post(world).body == "one\ntwo\nthree\nfour"
+
+
+def test_line_screen_in_insert_mode_has_an_empty_field(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+    line_screen = world.follow(edit, "Insert after", nth=2)
+
+    assert field_list(line_screen) == [("text", 60, 3, "")]
+    assert LINE_RETYPE not in line_screen
+    page = world.follow(line_screen, "Save", fields={"text": "a\nb"})
+    assert "Inserted after line 2." in top(page)
+    assert only_post(world).body == "one\ntwo\na\nb\nthree"
+
+
+def test_insert_into_empty_body(world):
+    edit = edit_screen(world, body="")
+    assert numbered_lines(edit) == []
+    assert "The body is empty." in edit.split("\n")
+    assert not {"Edit", "Delete", "Insert after"} & set(labels(world, edit))
+
+    page = save_line(world, edit, "Insert at top", "first")
+
+    assert only_post(world).body == "first"
+    assert numbered_lines(page) == [(1, "first")]
+
+
+def test_blank_insert_adds_one_blank_line(world):
+    edit = edit_screen(world, body="one\ntwo")
+
+    page = save_line(world, edit, "Insert after", "", nth=1)
+
+    assert only_post(world).body == "one\n\ntwo"
+    assert numbered_lines(page) == [(1, "one"), (2, ""), (3, "two")]
+
+
+def test_delete_first_line(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+
+    page = world.follow(edit, "Delete", nth=1)
+
+    assert "Line 1 deleted." in top(page)
+    assert only_post(world).body == "two\nthree"
+    assert numbered_lines(page) == [(1, "two"), (2, "three")]
+
+
+def test_delete_last_line(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+
+    page = world.follow(edit, "Delete", nth=3)
+
+    assert "Line 3 deleted." in top(page)
+    assert only_post(world).body == "one\ntwo"
+
+
+def test_delete_only_line(world):
+    edit = edit_screen(world, body="only")
+
+    page = world.follow(edit, "Delete", nth=1)
+
+    assert only_post(world).body == ""
+    assert "The body is empty." in page.split("\n")
+
+
+def test_append_adds_lines_at_end(world):
+    edit = edit_screen(world, body="one\ntwo")
+
+    page = world.follow(edit, "Append", fields={"text": "three\nfour"})
+
+    assert "Appended." in top(page)
+    assert only_post(world).body == "one\ntwo\nthree\nfour"
+    assert numbered_lines(page)[-1] == (4, "four")
+
+
+def test_replace_swaps_whole_body(world):
+    edit = edit_screen(world, body="one\ntwo")
+
+    page = world.follow(edit, "Replace whole body", fields={"body": "new\nbody\nhere"})
+
+    assert "Body replaced." in top(page)
+    assert only_post(world).body == "new\nbody\nhere"
+    assert numbered_lines(page) == [(1, "new"), (2, "body"), (3, "here")]
+
+
+# Each operation from the edit screen of a post titled "Hello World" with body
+# "first line\nsecond line": (do it, title after, body after, message).
+EDIT_OPERATIONS = {
+    "title": (
+        lambda w, e: w.follow(e, "Save title", fields={"title": "Changed Title"}),
+        "Changed Title", "first line\nsecond line", "Title saved.",
+    ),
+    "replace": (
+        lambda w, e: w.follow(e, "Replace whole body", fields={"body": "replaced body"}),
+        "Hello World", "replaced body", "Body replaced.",
+    ),
+    "append": (
+        lambda w, e: w.follow(e, "Append", fields={"text": "appended line"}),
+        "Hello World", "first line\nsecond line\nappended line", "Appended.",
+    ),
+    "edit": (
+        lambda w, e: save_line(w, e, "Edit", "edited line", nth=1),
+        "Hello World", "edited line\nsecond line", "Line 1 saved.",
+    ),
+    "insert": (
+        lambda w, e: save_line(w, e, "Insert at top", "inserted line"),
+        "Hello World", "inserted line\nfirst line\nsecond line", "Inserted at the top.",
+    ),
+    "delete": (
+        lambda w, e: w.follow(e, "Delete", nth=1),
+        "Hello World", "second line", "Line 1 deleted.",
+    ),
+}
+
+
+@pytest.mark.parametrize("op", EDIT_OPERATIONS)
+def test_line_edit_on_published_post_updates_public_file(world, op):
+    do, title, body, message = EDIT_OPERATIONS[op]
+    view = publish(world, "Hello World", "first line\nsecond line")
+    edit = world.follow(view, "Edit")
+    before = post_file(world)
+
+    page = do(world, edit)
+
+    assert message in top(page)
+    assert "Save title" in labels(world, page)  # the edit screen
+    post = only_post(world)
+    assert (post.status, post.title, post.body) == ("published", title, body)
+    # The public page now shows the stored post, and it changed.
+    assert post_file(world) == render.render_public_post(post, 300, "blog")
+    assert post_file(world) != before
+    assert set(world.files()) == {"blog/hello-world.mu", "blog/index.mu"}
+
+
+@pytest.mark.parametrize("op", EDIT_OPERATIONS)
+def test_line_edit_on_draft_writes_no_public_file(world, op):
+    do, title, body, message = EDIT_OPERATIONS[op]
+    edit = edit_screen(world, "Hello World", "first line\nsecond line")
+    assert world.files() == {}
+
+    page = do(world, edit)
+
+    assert message in top(page)
+    post = only_post(world)
+    assert (post.status, post.title, post.body) == ("draft", title, body)
+    assert world.files() == {}
+
+
+def test_clearing_title_of_published_post_shows_reason_on_edit_screen(world):
+    edit = world.follow(publish(world, "Hello World", "words"), "Edit")
+    before = state(world)
+
+    page = world.follow(edit, "Save title", fields={"title": ""})
+
+    assert "A published post must keep a title." in top(page)
+    assert field_list(page)[0] == ("title", 40, 1, "Hello World")
+    assert state(world) == before
+
+
+# A link taken from an edit screen (or a line screen reached from it) before
+# another author changed the post.
+STALE_LINKS = {
+    "title": lambda w, e: w.follow(e, "Save title", fields={"title": "Mine"}),
+    "replace": lambda w, e: w.follow(e, "Replace whole body", fields={"body": "mine"}),
+    "append": lambda w, e: w.follow(e, "Append", fields={"text": "mine"}),
+    "delete": lambda w, e: w.follow(e, "Delete", nth=1),
+    "edit-link": lambda w, e: w.follow(e, "Edit", nth=1),
+    "insert-link": lambda w, e: w.follow(e, "Insert after", nth=1),
+    "edit-save": lambda w, line_screen: w.follow(line_screen, "Save", fields={"text": "mine"}),
+    "insert-save": lambda w, line_screen: w.follow(line_screen, "Save", fields={"text": "mine"}),
+}
+
+
+@pytest.mark.parametrize("op", STALE_LINKS)
+def test_stale_link_for_each_edit_operation_changes_nothing(world, op):
+    screen = edit_screen(world, "Hello World", "first line\nsecond line")
+    if op == "edit-save":
+        screen = world.follow(screen, "Edit", nth=1)
+    elif op == "insert-save":
+        screen = world.follow(screen, "Insert after", nth=1)
+    post = only_post(world)
+    world.blog.set_title(OTHER_AUTHOR, post.id, post.revision, "Changed Title")
+    before = state(world)
+
+    page = STALE_LINKS[op](world, screen)
+
+    assert CHANGED in top(page)
+    assert NOTHING_CHANGED in top(page)
+    assert state(world) == before
+    # The edit screen, showing the post as it is now.
+    assert field_list(page)[0] == ("title", 40, 1, "Changed Title")
+    assert numbered_lines(page) == [(1, "first line"), (2, "second line")]
+
+
+def test_stale_line_link_after_other_edit_changes_nothing(world):
+    edit = edit_screen(world, body="one\ntwo\nthree")
+    world.follow(edit, "Delete", nth=1)  # another link on the same screen
+    before = state(world)
+    assert only_post(world).body == "two\nthree"
+
+    page = world.follow(edit, "Edit", nth=2)  # line 2 is now "three"
+
+    assert CHANGED in top(page)
+    assert numbered_lines(page) == [(1, "two"), (2, "three")]
+    assert state(world) == before
+
+
+def test_typing_into_one_form_is_not_sent_by_another_forms_link(world):
+    edit = edit_screen(world, "Hello World", "first line\nsecond line")
+    typed = {"title": "Typed Title", "text": "typed text", "body": "typed body"}
+    forms = {"Save title": "title", "Append": "text", "Replace whole body": "body"}
+
+    for link in world.links(edit):
+        _, data = request_for(edit, link, typed)
+        sent = {k for k in data if k.startswith("field_")}
+        expected = {f"field_{forms[link.label]}"} if link.label in forms else set()
+        assert sent == expected, link.label
+
+    # Through the screen: a title typed but not saved stays unsaved.
+    path, data = request_for(edit, world.link(edit, "Append"), typed)
+    world.pages.handle(path, data, AUTHOR)
+    post = only_post(world)
+    assert post.title == "Hello World"
+    assert post.body == "first line\nsecond line\ntyped text"
+
+
+def test_edit_screen_links_carry_current_revision(world):
+    def revisions(page):
+        return {
+            request_for(page, link, {})[1].get("var_r")
+            for link in world.links(page)
+            if link.label not in ("View", "Dashboard")
+        }
+
+    edit = edit_screen(world)
+    first = only_post(world).revision
+    assert revisions(edit) == {str(first)}
+
+    page = world.follow(edit, "Save title", fields={"title": "New"})
+
+    assert only_post(world).revision != first
+    assert revisions(page) == {str(only_post(world).revision)}
+    page = world.follow(page, "Delete", nth=1)  # the new links are not stale
+    assert "Line 1 deleted." in top(page)
+    line_screen = world.follow(page, "Edit", nth=1)
+    assert revisions(line_screen) == {str(only_post(world).revision)}
+
+
 # --- links that are missing things or carry rubbish ------------------------------------
 
 
@@ -518,6 +1048,99 @@ def test_missing_or_garbage_variables_show_a_message_and_change_nothing(world, c
     assert state(world) == before
 
 
+def _edit_request(world, path, variables, fields):
+    """Send a hand-made request for the published post `{id}` (revision
+    `{r}`) or a deleted post `{gone}`. `variables=None` sends no data."""
+    publish(world, "Hello World", "first line\nsecond line")
+    post = only_post(world)
+    gone = world.blog.create_draft(AUTHOR, "Gone", "x")
+    world.blog.delete(AUTHOR, gone.id, gone.revision)
+    before = state(world)
+    if variables is None:
+        data = None
+    else:
+        data = {
+            f"var_{k}": v.format(id=post.id, r=post.revision, gone=gone.id)
+            for k, v in {**variables, "c": "0"}.items()
+        }
+        data.update({f"field_{k}": v for k, v in fields.items()})
+    return world.pages.handle(path, data, AUTHOR), before
+
+
+ID_R = {"id": "{id}", "r": "{r}"}
+
+EDIT_GARBAGE = {
+    "edit-no-data": (EDIT, None, {}, "missing the post id"),
+    "line-no-data": (LINE, None, {}, "missing the post id"),
+    "edit-no-id": (EDIT, {"r": "{r}", "a": "delline", "n": "1"}, {}, "missing the post id"),
+    "edit-bad-id": (EDIT, {"id": "x"}, {}, "bad post id"),
+    "edit-deleted-post": (EDIT, {"id": "{gone}"}, {}, "no post"),
+    "edit-unknown-action": (EDIT, {**ID_R, "a": "bogus"}, {}, "unknown action"),
+    "title-no-revision": (EDIT, {"id": "{id}", "a": "title"}, {"title": "X"}, "missing the revision"),
+    "title-no-field": (EDIT, {**ID_R, "a": "title"}, {}, "title field"),
+    "append-no-field": (EDIT, {**ID_R, "a": "append"}, {}, "text field"),
+    "replace-no-field": (EDIT, {**ID_R, "a": "replace"}, {}, "body field"),
+    "delline-no-n": (EDIT, {**ID_R, "a": "delline"}, {}, "missing the line number"),
+    "delline-bad-n": (EDIT, {**ID_R, "a": "delline", "n": "-1"}, {}, "bad line number"),
+    "delline-no-revision": (EDIT, {"id": "{id}", "a": "delline", "n": "1"}, {}, "missing the revision"),
+    "delline-deleted-post": (EDIT, {"id": "{gone}", "r": "1", "a": "delline", "n": "1"}, {}, "no post"),
+    "line-no-revision": (LINE, {"id": "{id}", "m": "edit", "n": "1"}, {}, "missing the revision"),
+    "line-no-mode": (LINE, {**ID_R, "n": "1"}, {}, "missing the mode"),
+    "line-unknown-mode": (LINE, {**ID_R, "m": "bogus", "n": "1"}, {}, "unknown mode"),
+    "line-no-n": (LINE, {**ID_R, "m": "edit"}, {}, "missing the line number"),
+    "line-bad-n": (LINE, {**ID_R, "m": "edit", "n": "-1"}, {}, "bad line number"),
+    "line-deleted-post": (LINE, {"id": "{gone}", "r": "1", "m": "edit", "n": "1"}, {}, "no post"),
+    "save-no-field": (LINE, {**ID_R, "m": "edit", "n": "1", "a": "save"}, {}, "text field"),
+    "save-no-revision": (
+        LINE, {"id": "{id}", "m": "edit", "n": "1", "a": "save"}, {"text": "x"}, "missing the revision",
+    ),
+    "save-unknown-action": (LINE, {**ID_R, "m": "edit", "n": "1", "a": "bogus"}, {"text": "x"}, "unknown action"),
+    "save-deleted-post": (
+        LINE, {"id": "{gone}", "r": "1", "m": "edit", "n": "1", "a": "save"}, {"text": "x"}, "no post",
+    ),
+    "save-insert-bad-n": (LINE, {**ID_R, "m": "insert", "n": "x", "a": "save"}, {"text": "x"}, "bad line number"),
+}
+
+
+@pytest.mark.parametrize("case", EDIT_GARBAGE, ids=list(EDIT_GARBAGE))
+def test_garbage_variables_return_dashboard_with_message(world, case):
+    path, variables, fields, message = EDIT_GARBAGE[case]
+
+    page, before = _edit_request(world, path, variables, fields)
+
+    assert page.startswith("#!c=0\n")
+    assert message in top(page).lower()
+    assert "Traceback" not in page
+    page_labels = labels(world, page)
+    assert "New post" in page_labels  # the dashboard
+    assert "Save title" not in page_labels
+    assert state(world) == before
+
+
+OUT_OF_RANGE = {
+    "line-edit-99": (LINE, {**ID_R, "m": "edit", "n": "99"}, {}, "There is no line 99."),
+    "line-insert-99": (LINE, {**ID_R, "m": "insert", "n": "99"}, {}, "Cannot insert after line 99."),
+    "save-edit-99": (LINE, {**ID_R, "m": "edit", "n": "99", "a": "save"}, {"text": "x"}, "There is no line 99."),
+    "save-insert-99": (
+        LINE, {**ID_R, "m": "insert", "n": "99", "a": "save"}, {"text": "x"}, "Cannot insert after line 99.",
+    ),
+    "delline-99": (EDIT, {**ID_R, "a": "delline", "n": "99"}, {}, "There is no line 99."),
+}
+
+
+@pytest.mark.parametrize("case", OUT_OF_RANGE, ids=list(OUT_OF_RANGE))
+def test_line_number_out_of_range_answers_edit_screen_with_message(world, case):
+    path, variables, fields, message = OUT_OF_RANGE[case]
+
+    page, before = _edit_request(world, path, variables, fields)
+
+    assert page.startswith("#!c=0\n")
+    assert message in top(page)
+    # The edit screen of the post, so the author can pick a real line.
+    assert numbered_lines(page) == [(1, "first line"), (2, "second line")]
+    assert state(world) == before
+
+
 # --- rules for every page -----------------------------------------------------------
 
 
@@ -526,12 +1149,22 @@ def every_screen(world):
     pages = []
     dashboard = world.get(INDEX, c=0)
     form = world.follow(dashboard, "New post")
-    view = world.follow(form, "Save draft", fields={"title": "One", "body": "x"})
+    edit = world.follow(
+        form, "Save draft", fields={"title": "One", "body": "x\nquote > here\n"}
+    )
+    view = world.follow(edit, "View")
     published = world.follow(view, "Publish")
     confirm = world.follow(published, "Delete")
-    pages += [dashboard, form, view, published, confirm]
+    pages += [dashboard, form, edit, view, published, confirm]
     pages.append(world.follow(published, "Dashboard"))
     pages.append(world.follow(view, "Publish"))  # a stale link: an error screen
+    edit = world.follow(published, "Edit")
+    pages.append(edit)
+    pages.append(world.follow(edit, "Edit", nth=1))  # a pre-filled line
+    pages.append(world.follow(edit, "Edit", nth=2))  # a line with `>`
+    pages.append(world.follow(edit, "Insert at top"))
+    pages.append(world.follow(edit, "Delete", nth=1))
+    pages.append(world.follow(edit, "Edit", nth=2))  # stale: the edit screen with a message
     pages.append(world.get(INDEX, None))
     pages.append(world.get(INDEX, STRANGER))
     return pages
@@ -555,8 +1188,8 @@ def test_every_link_has_counter_and_counters_differ(world):
 
 
 def test_viewing_screens_changes_nothing(world):
-    view = publish(world, "Hello World", "words")
-    draft_view = create(world, "A Draft", "draft words")
+    view = publish(world, "Hello World", "words\nmore words")
+    draft_view = create(world, "A Draft", "draft words\nmore draft words")
     before = state(world)
 
     world.get(INDEX, c=0)
@@ -564,6 +1197,12 @@ def test_viewing_screens_changes_nothing(world):
     world.get(POST, id=only_draft_id(world), c=0)
     world.follow(view, "Delete")
     world.follow(draft_view, "Delete")
+    for post_view in (view, draft_view):
+        edit = world.follow(post_view, "Edit")
+        world.follow(edit, "Edit", nth=1)
+        world.follow(edit, "Insert at top")
+        world.follow(edit, "Insert after", nth=1)
+        world.follow(edit, "View")
 
     assert state(world) == before
 
@@ -617,15 +1256,32 @@ def test_link_without_variables_or_fields_sends_no_data():
 # --- the harness against the real NomadNet --------------------------------------------
 
 
+def import_nomadnet():
+    """NomadNet's modules. Its own imports touch `urwid.raw_display`, which
+    newer urwid marks deprecated; that warning is NomadNet's, so it is
+    hidden here and only here."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        import nomadnet
+        import urwid
+        from nomadnet.ui import TextUI
+        from nomadnet.ui.textui import MicronParser
+        from nomadnet.ui.textui.Browser import Browser
+        from nomadnet.util import strip_modifiers
+    return types.SimpleNamespace(
+        nomadnet=nomadnet, urwid=urwid, TextUI=TextUI, MicronParser=MicronParser,
+        Browser=Browser, strip_modifiers=strip_modifiers,
+    )
+
+
 @pytest.fixture
 def nomadnet_parser(monkeypatch):
     """The installed NomadNet's micron parser and Browser.handle_link, with
-    only the app singleton stubbed (as in Task 1's probe)."""
-    urwid = pytest.importorskip("urwid")
-    nomadnet = pytest.importorskip("nomadnet")
-    from nomadnet.ui import TextUI
-    from nomadnet.ui.textui import MicronParser
-    from nomadnet.ui.textui.Browser import Browser
+    only the app singleton stubbed (as in Task 1's probe). NomadNet is in the
+    `dev` extra; a missing install is an error, not a skip."""
+    nn = import_nomadnet()
+    nomadnet, urwid, TextUI = nn.nomadnet, nn.urwid, nn.TextUI
+    MicronParser, Browser = nn.MicronParser, nn.Browser
 
     app = types.SimpleNamespace(
         config={"textui": {"theme": TextUI.THEME_DARK}},

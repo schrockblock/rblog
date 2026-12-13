@@ -37,8 +37,8 @@ that no post and no file changed.
   identity hash string. Task 8 wires `remote_identity` to that string.
 - `S::test_follow_parses_pages_as_nomadnet_does` checks `world.follow`'s
   parser against the installed NomadNet 1.5.2 parser and
-  `Browser.handle_link` on the screens' real pages; it is skipped if
-  NomadNet is not installed.
+  `Browser.handle_link` on the screens' real pages. NomadNet is in the `dev`
+  extra, so the test is never skipped: without it the test errors.
 
 ## Operations
 
@@ -64,7 +64,7 @@ variables**, **public files before**, **public files after**.
 
 | Column | Cell |
 |---|---|
-| author | `S::test_new_post_form_has_title_and_multirow_body`, `S::test_new_post_flow_creates_draft_and_no_public_file`, `S::test_multiline_body_keeps_line_breaks`; core `C::test_create_draft_and_set_title_clean_the_title` |
+| author | `S::test_new_post_form_has_title_and_multirow_body`, `S::test_new_post_flow_creates_draft_and_no_public_file`, `S::test_multiline_body_keeps_line_breaks`, `S::test_create_answers_with_the_edit_screen`; core `C::test_create_draft_and_set_title_clean_the_title` |
 | unknown identity | `S:not-recognised` (`/page/new.mu`, `create`); core `C::test_only_authors_may_call[create_draft]` |
 | no identity | `S:not-recognised` (`/page/new.mu`, `create`, `None`) |
 | on a draft | n/a: create makes a new post, it acts on no existing one |
@@ -88,22 +88,38 @@ variables**, **public files before**, **public files after**.
 | public files before | `S::test_viewing_screens_changes_nothing` |
 | public files after | `S::test_viewing_screens_changes_nothing` |
 
+### Edit screen and line screen (`/page/edit.mu`, `/page/line.mu`, no `a`)
+
+| Column | Cell |
+|---|---|
+| author | `S::test_edit_screen_lists_lines_with_numbers`, `S::test_create_answers_with_the_edit_screen`, `S::test_line_screen_in_insert_mode_has_an_empty_field`; core `C::test_get_line_returns_the_line_and_checks_revision_and_range`, `C::test_check_insert_point_checks_revision_and_range` |
+| unknown identity | `S:not-recognised` (`edit.mu`, `line.mu`, no action) |
+| no identity | `S:not-recognised` (`None`) |
+| on a draft | `S::test_edit_screen_lists_lines_with_numbers` |
+| on a published post | `S::test_line_edit_on_published_post_updates_public_file` (each operation starts from the edit screen of a published post) |
+| stale revision | edit screen takes no revision: n/a. Line screen: `S::test_stale_line_link_after_other_edit_changes_nothing`, `S::test_stale_link_for_each_edit_operation_changes_nothing[edit-link]`, `[insert-link]` |
+| missing or garbage variables | `S::test_garbage_variables_return_dashboard_with_message` (`edit-no-data`, `line-no-data`, `edit-no-id`, `edit-bad-id`, `edit-deleted-post`, `line-no-revision`, `line-no-mode`, `line-unknown-mode`, `line-no-n`, `line-bad-n`, `line-deleted-post`); out of range `S::test_line_number_out_of_range_answers_edit_screen_with_message` (`line-edit-99`, `line-insert-99`) |
+| public files before | `S::test_viewing_screens_changes_nothing` |
+| public files after | `S::test_viewing_screens_changes_nothing` |
+
 ### Set title, replace body, append, edit line, insert line, delete line
 
-Screens for these are Task 6 (`/page/edit.mu`, `/page/line.mu`). The core
-and publisher cells are filled already.
+`/page/edit.mu` with `a=title`, `a=replace`, `a=append`, `a=delline`;
+`/page/line.mu` with `a=save` in `m=edit` and `m=insert`. Every action answers
+with the edit screen. `[op]` below is the parametrisation id: `title`,
+`replace`, `append`, `edit`, `insert`, `delete`.
 
 | Column | set title | replace body | append | edit line | insert line | delete line |
 |---|---|---|---|---|---|---|
-| author | Task 6; core `C::test_create_draft_and_set_title_clean_the_title` | Task 6; core `P::test_edit_of_published_post_rewrites_file` | Task 6; core `C::test_append_adds_lines_after_the_last` | Task 6; core `C::test_edit_first_and_last_line` | Task 6; core `C::test_insert_at_top_and_after_last_line` | Task 6; core `C::test_delete_first_and_last_line` |
+| author | `S::test_title_field_is_prefilled_and_saves`; core `C::test_create_draft_and_set_title_clean_the_title` | `S::test_replace_swaps_whole_body`; core `P::test_edit_of_published_post_rewrites_file` | `S::test_append_adds_lines_at_end`; core `C::test_append_adds_lines_after_the_last` | `S::test_edit_first_line`, `S::test_edit_last_line`, `S::test_edit_only_line`, `S::test_edit_with_multiline_text_splices_lines`, `S::test_blank_save_keeps_line_as_blank`, `S::test_prefilled_line_saved_unchanged_is_byte_identical`; core `C::test_edit_first_and_last_line` | `S::test_insert_at_top`, `S::test_insert_after_last`, `S::test_insert_into_empty_body`, `S::test_blank_insert_adds_one_blank_line`; core `C::test_insert_at_top_and_after_last_line` | `S::test_delete_first_line`, `S::test_delete_last_line`; core `C::test_delete_first_and_last_line` |
 | unknown identity | `S:not-recognised` (`edit.mu`, `title`); core `C::test_only_authors_may_call[set_title]` | `S:not-recognised` (`edit.mu`, `replace`); `C::...[replace_body]` | `S:not-recognised` (`edit.mu`, `append`); `C::...[append_body]` | `S:not-recognised` (`line.mu`, `save`); `C::...[edit_line]` | `S:not-recognised` (`line.mu`, `save`); `C::...[insert_line]` | `S:not-recognised` (`edit.mu`, `delline`); `C::...[delete_line]` |
 | no identity | `S:not-recognised` (`None`) | same | same | same | same | same |
-| on a draft | Task 6; core `C::test_edit_of_draft_never_calls_output`, `C::test_draft_may_have_an_empty_title` | Task 6; core `C::test_edit_of_draft_never_calls_output` | Task 6; same | Task 6; same | Task 6; same | Task 6; same |
-| on a published post | Task 6; core `C::test_published_post_cannot_lose_its_title`, `C::test_edit_of_published_post_calls_post_changed` | Task 6; `P::test_edit_of_published_post_rewrites_file` | Task 6; `C::test_edit_of_published_post_calls_post_changed` | Task 6; same | Task 6; same | Task 6; same |
-| stale revision | Task 6; core `C::test_stale_revision_is_refused_and_writes_nothing[set_title]` | Task 6; `C::...[replace_body]` | Task 6; `C::...[append_body]` | Task 6; `C::...[edit_line]` | Task 6; `C::...[insert_line]` | Task 6; `C::...[delete_line]` |
-| missing or garbage variables | Task 6 | Task 6 | Task 6 | Task 6; core out of range `C::test_edit_line_out_of_range_is_invalid` | Task 6; core `C::test_insert_out_of_range_is_invalid` | Task 6; core `C::test_delete_line_out_of_range_is_invalid` |
-| public files before / after (draft) | Task 6; core `C::test_edit_of_draft_never_calls_output`, `P::test_draft_text_never_reaches_pages_folder` | same | same | same | same | same |
-| public files before / after (published) | Task 6; `P::test_edit_of_published_post_rewrites_file`, failure `P::test_failed_edit_restores_the_previous_post_file` | same | same | same | same | same |
+| on a draft | `S::test_line_edit_on_draft_writes_no_public_file[title]`; core `C::test_draft_may_have_an_empty_title` | `...[replace]` | `...[append]` | `...[edit]` | `...[insert]` | `...[delete]` |
+| on a published post | `S::test_line_edit_on_published_post_updates_public_file[title]`; refused empty title `S::test_clearing_title_of_published_post_shows_reason_on_edit_screen` | `...[replace]` | `...[append]` | `...[edit]` | `...[insert]` | `...[delete]` |
+| stale revision | `S::test_stale_link_for_each_edit_operation_changes_nothing[title]` | `[replace]` | `[append]` | `[edit-link]`, `[edit-save]`, `S::test_stale_line_link_after_other_edit_changes_nothing` | `[insert-link]`, `[insert-save]` | `[delete]` |
+| missing or garbage variables | `S::test_garbage_variables_return_dashboard_with_message` (`title-no-field`, `title-no-revision`, `edit-unknown-action`) | (`replace-no-field`) | (`append-no-field`) | (`save-no-field`, `save-no-revision`, `save-unknown-action`, `save-deleted-post`); out of range `S::test_line_number_out_of_range_answers_edit_screen_with_message[save-edit-99]` | (`save-insert-bad-n`); out of range `[save-insert-99]` | (`delline-no-n`, `delline-bad-n`, `delline-no-revision`, `delline-deleted-post`); out of range `[delline-99]` |
+| public files before / after (draft) | `S::test_line_edit_on_draft_writes_no_public_file[title]` (none before, none after) | `[replace]` | `[append]` | `[edit]` | `[insert]` | `[delete]` |
+| public files before / after (published) | `S::test_line_edit_on_published_post_updates_public_file[title]` (old text before, new text after); failure `P::test_failed_edit_restores_the_previous_post_file` | `[replace]` | `[append]` | `[edit]` | `[insert]` | `[delete]` |
 
 ### Publish (`/page/post.mu`, `a=publish`)
 
@@ -152,7 +168,11 @@ and publisher cells are filled already.
 | Rule | Cell |
 |---|---|
 | every author page starts `#!c=0` | `S::test_every_page_starts_with_cache_zero` |
-| every link carries `c`, and no two links share one | `S::test_every_link_has_counter_and_counters_differ` |
+| every link carries `c`, and no two links share one | `S::test_every_link_has_counter_and_counters_differ`. Exception: links inside an author's post body, shown as micron on the post view, are the author's content and are emitted as written; they need not carry `c` |
+| the edit screen shows body lines only inside literal blocks, so no body line adds a link or field | `S::test_edit_screen_lists_lines_with_numbers` |
+| each form's link sends only its own field | `S::test_typing_into_one_form_is_not_sent_by_another_forms_link` |
+| every edit-screen link carries the post's current revision, also after an action | `S::test_edit_screen_links_carry_current_revision` |
+| an error about a post that exists, met while editing, answers the edit screen | `S::test_stale_link_for_each_edit_operation_changes_nothing`, `S::test_line_number_out_of_range_answers_edit_screen_with_message`, `S::test_clearing_title_of_published_post_shows_reason_on_edit_screen` |
 | a message appears at the top of the responding screen | asserted in every action test above (second line of the page) |
 | a draft's text never reaches the pages folder | `P::test_draft_text_never_reaches_pages_folder`; through screens `S::test_new_post_flow_creates_draft_and_no_public_file`, `S::test_unpublish_from_post_view_removes_file` |
 | the links the screens render are the links NomadNet follows | `S::test_follow_parses_pages_as_nomadnet_does`, `S::test_link_with_variables_and_star_round_trips_through_follow`, `S::test_link_without_variables_or_fields_sends_no_data` |
@@ -177,26 +197,25 @@ and publisher cells are filled already.
 
 | Value | Expected | Cell |
 |---|---|---|
-| plain line | pre-filled | `P::test_prefillable`; screen Task 6 |
-| line with a backtick | pre-filled | `P::test_prefillable`; screen Task 6 |
-| line with `\|` | pre-filled | `P::test_prefillable`; screen Task 6 |
-| line with `>` | not pre-filled: shown in a literal block above an empty field | `P::test_prefillable`; screen Task 6 |
-| empty line | pre-filled (empty field) | screen Task 6 |
-| title with `>` | not pre-filled | Task 6 |
-
-Note for Task 6: the plan's names `test_line_with_backtick_is_not_prefilled`
-and `..._with_pipe_...` predate the ruling; backtick and `|` lines are
-pre-filled.
+| plain line | pre-filled | `P::test_prefillable`; `S::test_plain_line_is_prefilled` |
+| line with a backtick | pre-filled | `P::test_prefillable`; `S::test_line_with_backtick_is_prefilled` |
+| line with `\|` | pre-filled | `P::test_prefillable`; `S::test_line_with_pipe_is_prefilled` |
+| line with `>` | not pre-filled: shown in a literal block above an empty field | `P::test_prefillable`; `S::test_line_with_gt_is_not_prefilled` |
+| empty line | pre-filled (empty field) | `S::test_blank_line_is_prefilled_empty` |
+| plain title | pre-filled | `S::test_title_field_is_prefilled_and_saves` |
+| title with `>` | not pre-filled: shown as text above an empty field | `S::test_title_with_gt_is_not_prefilled` |
+| pre-filled value with backticks, `\|` and a link, saved unchanged | stored body byte-identical; the real NomadNet parser pre-fills the same value | `S::test_prefilled_line_saved_unchanged_is_byte_identical` |
+| pre-filled value with a combining mark, saved unchanged | **known issue**: NomadNet's `strip_modifiers` drops the mark from the page, so the saved line loses it | `S::test_prefilled_line_with_combining_mark_loses_it_known_issue` (`xfail(strict=True)`) |
 
 ### Line position (edit, insert, delete)
 
 | Value | edit | insert | delete |
 |---|---|---|---|
-| first line | `C::test_edit_first_and_last_line`; screen Task 6 | `C::test_insert_at_top_and_after_last_line` (top); screen Task 6 | `C::test_delete_first_and_last_line`; screen Task 6 |
-| last line | `C::test_edit_first_and_last_line`; screen Task 6 | `C::test_insert_at_top_and_after_last_line`; screen Task 6 | `C::test_delete_first_and_last_line`; screen Task 6 |
-| only line | none in core; screen Task 6 | n/a: insert after the only line is "after last" | none in core; screen Task 6 |
-| empty body | `C::test_empty_body_has_no_lines_and_accepts_insert_at_zero` (refused); screen Task 6 | same (at 0 accepted, at 1 refused); screen Task 6 | n/a: an empty body has no line to delete, the edit screen offers none; out of range `C::test_delete_line_out_of_range_is_invalid` |
-| out of range | `C::test_edit_line_out_of_range_is_invalid` | `C::test_insert_out_of_range_is_invalid` | `C::test_delete_line_out_of_range_is_invalid` |
+| first line | `C::test_edit_first_and_last_line`; `S::test_edit_first_line` | `C::test_insert_at_top_and_after_last_line` (top); `S::test_insert_at_top` | `C::test_delete_first_and_last_line`; `S::test_delete_first_line` |
+| last line | `C::test_edit_first_and_last_line`; `S::test_edit_last_line` | `C::test_insert_at_top_and_after_last_line`; `S::test_insert_after_last` | `C::test_delete_first_and_last_line`; `S::test_delete_last_line` |
+| only line | none in core; `S::test_edit_only_line` | n/a: insert after the only line is "after last" | none in core; `S::test_delete_only_line` |
+| empty body | `C::test_empty_body_has_no_lines_and_accepts_insert_at_zero` (refused); screen: the edit screen offers no Edit link (`S::test_insert_into_empty_body`) | same (at 0 accepted, at 1 refused); `S::test_insert_into_empty_body` | n/a: an empty body has no line to delete, the edit screen offers none; out of range `C::test_delete_line_out_of_range_is_invalid` |
+| out of range | `C::test_edit_line_out_of_range_is_invalid`; `S::test_line_number_out_of_range_answers_edit_screen_with_message[line-edit-99]` | `C::test_insert_out_of_range_is_invalid`; `S::...[line-insert-99]` | `C::test_delete_line_out_of_range_is_invalid`; `S::...[delline-99]` |
 
 ### Slug
 
@@ -214,8 +233,11 @@ pre-filled.
 ## Gaps
 
 - Republishing a published post through a screen: none (see Publish).
-- Editing the only line of a body, in the core: none (Task 6 adds it on the
-  screen).
+- Editing the only line of a body, in the core: none (covered on the screen
+  by `S::test_edit_only_line`).
+- A pre-filled line with a combining mark loses the mark when saved
+  unchanged (known issue above). The cause is the client's
+  `strip_modifiers`; rns-blog cannot see it happen.
 - Everything the harness does not model, listed above; the manual check
   against a real NomadNet node before release covers the rescan, the cache
   and the client's field parser on screen.

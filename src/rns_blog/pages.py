@@ -32,6 +32,16 @@ CACHE_HEADER = "#!c=0"
 UNTITLED = "(untitled)"
 TITLE_WIDTH = 40
 BODY_SIZE = "40x12"
+APPEND_SIZE = "40x6"
+LINE_WIDTH = 60
+LINE_SIZE = "60x3"
+BLANK_LINE = "(blank)"
+EMPTY_BODY = "The body is empty."
+LINE_RETYPE = "This line contains > and cannot be pre-filled. Retype it below."
+TITLE_RETYPE = "This title contains > and cannot be pre-filled. Retype it below."
+EDIT_ACTIONS = ("title", "append", "replace", "delline")
+LINE_MODES = ("edit", "insert")
+EDITING_PATHS = ("/page/edit.mu", "/page/line.mu")
 
 NOT_RECOGNISED = [
     "This blog is managed here. You are not recognised as one of its authors.",
@@ -61,6 +71,13 @@ def _int(variables: dict[str, str], key: str, what: str) -> int:
     if not re.fullmatch(r"[0-9]{1,18}", value):
         raise _BadLink(f"this link has a bad {what}")
     return int(value)
+
+
+def _field(fields: dict[str, str], name: str) -> str:
+    value = fields.get(name)
+    if value is None:
+        raise _BadLink(f"this link does not send the {name} field")
+    return value
 
 
 def _sentence(message: str) -> str:
@@ -97,7 +114,7 @@ class AuthorPages:
         try:
             return self._route(path, variables, fields, who)
         except BlogError as exc:
-            return self._recover(exc, variables, who)
+            return self._recover(exc, path, variables, who)
 
     def _route(self, path: str, v: dict, f: dict, who: str) -> str:
         action = v.get("a")
@@ -133,13 +150,63 @@ class AuthorPages:
             revision = _int(v, "r", "revision")
             self._blog.delete(who, post_id, revision)
             return self._dashboard(who, "Deleted.")
-        if path in ("/page/edit.mu", "/page/line.mu"):
-            raise _BadLink("editing is not available yet")
+        if path == "/page/edit.mu":
+            return self._route_edit(v, f, who)
+        if path == "/page/line.mu":
+            return self._route_line(v, f, who)
         raise _BadLink("there is no such page")
 
-    def _recover(self, exc: BlogError, v: dict, who: str) -> str:
+    def _route_edit(self, v: dict, f: dict, who: str) -> str:
+        action = v.get("a")
+        post_id = _int(v, "id", "post id")
+        if action is None:
+            return self._edit_screen(self._blog.get(who, post_id))
+        if action not in EDIT_ACTIONS:
+            raise _BadLink("this link has an unknown action")
+        revision = _int(v, "r", "revision")
+        if action == "title":
+            post = self._blog.set_title(who, post_id, revision, _field(f, "title"))
+            return self._edit_screen(post, "Title saved.")
+        if action == "append":
+            post = self._blog.append_body(who, post_id, revision, _field(f, "text"))
+            return self._edit_screen(post, "Appended.")
+        if action == "replace":
+            post = self._blog.replace_body(who, post_id, revision, _field(f, "body"))
+            return self._edit_screen(post, "Body replaced.")
+        line_no = _int(v, "n", "line number")
+        post = self._blog.delete_line(who, post_id, revision, line_no)
+        return self._edit_screen(post, f"Line {line_no} deleted.")
+
+    def _route_line(self, v: dict, f: dict, who: str) -> str:
+        action = v.get("a")
+        post_id = _int(v, "id", "post id")
+        mode = v.get("m")
+        if mode is None:
+            raise _BadLink("this link is missing the mode")
+        if mode not in LINE_MODES:
+            raise _BadLink("this link has an unknown mode")
+        if action not in (None, "save"):
+            raise _BadLink("this link has an unknown action")
+        revision = _int(v, "r", "revision")
+        line_no = _int(v, "n", "line number")
+        if action is None:
+            if mode == "edit":
+                post, line = self._blog.get_line(who, post_id, revision, line_no)
+                return self._line_edit_screen(post, line_no, line)
+            post = self._blog.check_insert_point(who, post_id, revision, line_no)
+            return self._line_insert_screen(post, line_no)
+        text_value = _field(f, "text")
+        if mode == "edit":
+            post = self._blog.edit_line(who, post_id, revision, line_no, text_value)
+            return self._edit_screen(post, f"Line {line_no} saved.")
+        post = self._blog.insert_line(who, post_id, revision, line_no, text_value)
+        where = "at the top" if line_no == 0 else f"after line {line_no}"
+        return self._edit_screen(post, f"Inserted {where}.")
+
+    def _recover(self, exc: BlogError, path: str, v: dict, who: str) -> str:
         """The screen to show after an error: the post as it is now if the
-        error was about a post that exists, otherwise the dashboard."""
+        error was about a post that exists (its edit screen while editing,
+        otherwise its post view), otherwise the dashboard."""
         message = _sentence(str(exc))
         if isinstance(exc, NotAuthorised):
             return self._not_recognised(who)
@@ -148,9 +215,12 @@ class AuthorPages:
         if not isinstance(exc, (_BadLink, NotFound)):
             try:
                 post = self._blog.get(who, _int(v, "id", "post id"))
-                return self._post_view(post, message)
             except BlogError:
                 pass
+            else:
+                if path in EDITING_PATHS:
+                    return self._edit_screen(post, message)
+                return self._post_view(post, message)
         try:
             return self._dashboard(who, message)
         except BlogError:
@@ -230,8 +300,83 @@ class AuthorPages:
         return self._page(lines)
 
     def _after_create(self, post: Post) -> str:
-        # Task 6 answers with the edit screen.
-        return self._post_view(post, "Draft saved.")
+        return self._edit_screen(post, "Draft saved.")
+
+    def _edit_screen(self, post: Post, message: str | None = None) -> str:
+        """The title in a field, then the body line by line. Body lines are
+        shown only inside literal blocks: a raw line could hold a field or a
+        link. Each form's link sends only its own field, never `*`."""
+        ids = {"id": post.id, "r": post.revision}
+        lines = [f">>Edit {self._label(post)}", "Title"]
+        if render.prefillable(post.title):
+            lines.append(f"`<{TITLE_WIDTH}|title`{post.title}>")
+        else:
+            lines += [f"Current title: {text(post.title)}", TITLE_RETYPE, f"`<{TITLE_WIDTH}|title`>"]
+        lines += [
+            self._link("Save title", EDIT, "title", a="title", **ids),
+            "",
+            self._link("Insert at top", LINE, m="insert", n=0, **ids),
+        ]
+        body = split_lines(post.body)
+        for n, line in enumerate(body, 1):
+            lines += [
+                f"Line {n}",
+                render.literal_block(line) if line else BLANK_LINE,
+                "  ".join([
+                    self._link("Edit", LINE, m="edit", n=n, **ids),
+                    self._link("Delete", EDIT, a="delline", n=n, **ids),
+                    self._link("Insert after", LINE, m="insert", n=n, **ids),
+                ]),
+            ]
+        if not body:
+            lines.append(EMPTY_BODY)
+        lines += [
+            "",
+            "Append lines at the end",
+            f"`<{APPEND_SIZE}|text`>",
+            self._link("Append", EDIT, "text", a="append", **ids),
+            "",
+            "Replace the whole body",
+            f"`<{BODY_SIZE}|body`>",
+            self._link("Replace whole body", EDIT, "body", a="replace", **ids),
+            render.DEPTH_RESET,
+            "",
+            self._link("View", POST, id=post.id) + "  " + self._link("Dashboard", INDEX),
+        ]
+        return self._page(lines, message)
+
+    def _line_links(self, post: Post, mode: str, line_no: int) -> str:
+        ids = {"id": post.id, "r": post.revision}
+        return (
+            self._link("Save", LINE, "text", m=mode, n=line_no, a="save", **ids)
+            + "  "
+            + self._link("Cancel", EDIT, **ids)
+        )
+
+    def _line_edit_screen(self, post: Post, line_no: int, line: str) -> str:
+        lines = [f">>Line {line_no} of {self._label(post)}"]
+        if render.prefillable(line):
+            lines.append(f"`<{LINE_WIDTH}|text`{line}>")
+        else:
+            lines += [
+                "As written:",
+                render.literal_block(line),
+                LINE_RETYPE,
+                f"`<{LINE_SIZE}|text`>",
+            ]
+        lines += [render.DEPTH_RESET, "", self._line_links(post, "edit", line_no)]
+        return self._page(lines)
+
+    def _line_insert_screen(self, post: Post, after_line: int) -> str:
+        where = "at the top" if after_line == 0 else f"after line {after_line}"
+        lines = [
+            f">>Insert {where} of {self._label(post)}",
+            f"`<{LINE_SIZE}|text`>",
+            render.DEPTH_RESET,
+            "",
+            self._line_links(post, "insert", after_line),
+        ]
+        return self._page(lines)
 
     def _post_view(self, post: Post, message: str | None = None) -> str:
         if post.status == "published":
