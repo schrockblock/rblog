@@ -8,8 +8,8 @@ Three kinds of evidence are used:
 
 - **source**: read in the installed package (file and line given);
 - **probe**: the real NomadNet parser and browser code run with only the app
-  singleton stubbed (`/tmp/rns-blog/micron_probe.py`, not committed; the
-  output is quoted below);
+  singleton stubbed (a one-off probe script, not kept; its output is quoted
+  below);
 - **test**: `tests/test_rns_assumptions.py`, real `rnsd` and real clients.
 
 ## Summary
@@ -29,7 +29,7 @@ Three kinds of evidence are used:
 | 11 | `import sqlite3` on OpenWrt without `python3-sqlite3` | FALSE per package list; **check on device** |
 | 12 | (new) RNS 1.6 needs a destination stamp before it answers a path request or announces | New constraint |
 
-Items 5 and 9 change the design; see "Decisions needed" at the end.
+Items 5 and 9 change the design; see "Decisions made" at the end.
 
 ---
 
@@ -112,11 +112,11 @@ The spec says a pre-filled value cannot contain a line break, backtick, `>` or `
   '[x]' -> [('body', '[x]')] intact
   'back\\slash' -> intact, 'tab\there' -> intact
   ```
-- Characters changed rather than broken: the whole page passes through `strip_modifiers` (`nomadnet/util.py:92-126`, called at `Browser.py:2091`), which drops combining marks (Unicode category M) and control characters except tab and newline, and strips leading and trailing whitespace from the page. A pre-filled value with a decomposed accent loses the accent.
+- Characters changed rather than broken: the whole page passes through `strip_modifiers` (`nomadnet/util.py:92-126`, called at `Browser.py:2091`), which drops combining marks (Unicode category M), format characters (category Cf, such as the soft hyphen and the zero-width joiner), variation selectors, emoji skin-tone modifiers, and control characters except tab and newline, and strips leading and trailing whitespace from the page. A pre-filled value with a decomposed accent loses the accent. (rns-blog now stores text in NFC, so an accent with a composed form survives; see `known-gaps.md` 2.1.)
 
 This matches the spec's note on ReTiCaBrowser (breaks only on `>` and line break), so both target clients have the same rule.
 
-**For builders:** a value can be pre-filled if it contains no `>` and no line break. Micron formatting with backticks can be pre-filled. Titles: stripping backticks does **not** make a title pre-fillable; `>` does. See "Decisions needed".
+**For builders:** a value can be pre-filled if it contains no `>` and no line break. Micron formatting with backticks can be pre-filled. Titles: stripping backticks does **not** make a title pre-fillable; `>` does. See "Decisions made".
 
 ## 6. Link variables and fields — TRUE
 
@@ -240,7 +240,7 @@ Not in the spec. Found because the first test runs timed out.
 - `RNS/Destination.py:313-317`: `announce()` with no stamp queues the announce until a stamp is generated; `:366-369` `_announce` calls `_await_stamp()`, which generates a proof-of-work stamp worth 25 (`:268-286`). Path responses (`Transport.py:4022`) go through the same code.
 - The stamp is stored in `<rns config dir>/storage/stamps/<destination hash>.dstamp` (`RNS/Stamps.py:961-997`) and reloaded next start (`Destination.py:211-215`), so the cost is paid once per identity per RNS config directory.
 - Measured here: 16 s and over 15 s on a desktop CPU (single core on macOS, `Stamps.py:344-347`; about 690 000 rounds/s, expected ~33 million rounds). On Linux it uses several cores. On an aarch64 router expect minutes. Until it finishes, the destination answers no path request, so the author's first connection times out.
-- `destination.announce(send=False)` generates and persists the stamp without sending anything (`Destination.py:299`, `:318-321`, `:396-397`), verified with `/tmp/rns-blog/make_stamp.py` ("announce(send=False) returned Packet after 16.3 s", stamp file written).
+- `destination.announce(send=False)` generates and persists the stamp without sending anything (`Destination.py:299`, `:318-321`, `:396-397`), verified with a one-off probe script, not kept ("announce(send=False) returned Packet after 16.3 s", stamp file written).
 
 **For builders:** Task 8: generate the stamp in a background thread at startup (`announce(send=False)`) before the first announce, and log that the address becomes reachable when it finishes. Consider doing it in `rns-blog init` so the wait happens once at setup. Tests reuse `tests/fixtures/stamped-node/` (identity plus its `.dstamp`, destination `4ab48ab123cc7fc2c1eeccd804cd5bd7`) through `rns_harness.install_stamped_node(env)`; Task 8 can copy that identity in as the daemon identity to skip the wait.
 

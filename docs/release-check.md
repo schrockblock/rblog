@@ -15,8 +15,8 @@ or a new defect.
 You need:
 
 - The node: a machine running `rnsd` and NomadNet as a node, with
-  `page_refresh_interval = 1` under `[node]` in NomadNet's config, and
-  NomadNet restarted since.
+  `enable_node = yes` and `page_refresh_interval = 1` under `[node]` in
+  NomadNet's config, and NomadNet restarted since.
 - A client: NomadNet on another device or another Reticulum instance, so the
   author's request travels the way it does for real, not on the same
   instance.
@@ -57,7 +57,8 @@ You need:
 | 2.7 | Insert a new line containing each of these in turn, then open it with Edit: a backtick, a `\|`, a `>`. Then insert one line and press Enter inside the field to type two lines. | Backtick and `\|`: pre-filled. `>`: retype screen. Enter in the field: the saved value becomes two lines. (The old design also listed backtick and `\|` as unfit for pre-fill; NomadNet 1.5.2 handles them, see `verified-constraints.md`. Confirm that on this client version.) |
 | 2.8 | Insert at top, insert after the last line, delete the first line, delete the last line. | Each does what it says and numbering updates. |
 | 2.9 | Append two lines with the Append field; replace the whole body with the Replace field. | Lines appended; body replaced. |
-| 2.10 | Edit a line containing an accented letter written as a base letter plus a combining mark (for example paste `e` followed by U+0301). Save without changing. | Known issue: the mark is lost. Note whether a precomposed letter (U+00E9) survives. |
+| 2.10 | Edit a line containing an accented letter written as a base letter plus a combining mark (for example paste `e` followed by U+0301). Save without changing. | The accent survives: rns-blog stored it composed (U+00E9). |
+| 2.11 | Edit a line, then the title, containing `q` followed by U+0303 and a skin-toned emoji. Save without changing. | Known issue: the tilde and the skin tone are lost (NomadNet's `strip_modifiers`). Note it if they survive: the known issue may be gone in this NomadNet version. |
 
 ## 3. Publishing and the rescan
 
@@ -75,7 +76,7 @@ You need:
 | # | Action | Expected |
 |---|---|---|
 | 4.1 | Open a public post from the reader's client. Edit the post. Open it again straight away. | With `cache_seconds = 300` the client may show the old copy. After 5 minutes (or after Reload) it shows the new one. |
-| 4.2 | Set `cache_seconds = 0`, run `rns-blog rebuild`, and repeat 4.1. | The new text appears on the next open. Restore the setting. |
+| 4.2 | Set `cache_seconds = 0` and restart the daemon (the running daemon keeps the value it started with; `rns-blog rebuild` refuses while it runs). Repeat 4.1. | The new text appears on the next open. Restore the setting and restart the daemon again. |
 | 4.3 | Open the author dashboard, publish something from another client, then go back to the dashboard on the first one. | The dashboard shows the change; it is never served from the client's cache. |
 
 ## 5. Unpublish and delete
@@ -92,7 +93,9 @@ You need:
 | # | Action | Expected |
 |---|---|---|
 | 6.1 | Create `<pages>/blog/<slug>.mu` by hand with other content, then publish a post with that title. | The post is published under a different address (a numbered suffix). The hand-made file is untouched. |
-| 6.2 | Stop the daemon. Set `blog_dir` to a new name, create that folder under the pages folder, put a hand-made `index.mu` in it, and start the daemon. | It refuses to start and names the file. Restore `blog_dir` afterwards. |
+| 6.2 | Stop the daemon. Set `blog_dir` to a new name, create that folder under the pages folder, put a hand-made `index.mu` in it, and start the daemon. | It refuses to start and names the file. The old `blog` folder and the hand-made `index.mu` are unchanged. Restore `blog_dir` afterwards. |
+| 6.3 | Stop the daemon. Set `blog_dir` to a new name whose folder holds only a hand-made `about.mu`, and start the daemon. Then restore `blog_dir` and start it again. | The published pages and the index move to the new folder; the old folder keeps only files rns-blog did not write; `about.mu` is untouched. After restoring, they move back the same way. |
+| 6.4 | While the daemon runs, run `rns-blog rebuild` and a second `rns-blog run` with the same `--config`. | Each refuses with one line saying another rns-blog is using the config directory. The running daemon keeps serving. |
 
 ## 7. A larger post over a slow link
 
@@ -108,7 +111,8 @@ You need:
 |---|---|---|
 | 8.1 | Stop the service. | It stops within a few seconds, with no error in the log. |
 | 8.2 | Publish a post, stop the daemon within `listing_delay`, wait past it, and start the daemon again. | After the restart the index lists the post. |
-| 8.3 | On OpenWrt, reboot the router. | `rnsd` starts, then rns-blog; the dashboard loads after `Address reachable:`. |
+| 8.3 | On OpenWrt, reboot the router. | `rnsd` starts, then rns-blog (or rns-blog first, exits, and procd restarts it); the dashboard loads after `Address reachable:`. The index still lists every post, even if the router's clock starts behind until it syncs. |
+| 8.4 | With the service running, make the daemon lose its shared instance (restart `rnsd`). | The daemon exits and the service manager starts it again within about 10 seconds. |
 
 ## 9. Optional: ReTiCaBrowser
 

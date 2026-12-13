@@ -4,16 +4,17 @@ The promise: **an author can write, publish, unpublish and delete posts from a
 NomadNet client, nobody else can see or change anything, and the pages folder
 holds exactly the published posts.**
 
-Written before the screen tests (Task 5), following
-`/Users/ell/development/ios/pods/ReTiCA/docs/testing-philosophy.md`. Every cell
-is a test, `none` (a gap, written down), `Task N` (owned by a later task) or
-`n/a` with its reason.
+Written before the screen tests (Task 5), following the owner's testing
+philosophy (scenario tests with real components, a matrix written first,
+every regression's whole family covered). Every cell is a test, `none` (a
+gap, written down) or `n/a` with its reason.
 
 Test files: `S` = `tests/test_author_screens.py` (scenario tests through
 `AuthorPages`, navigating with `world.follow`), `C` = `tests/test_core.py`
 (the `Blog` rules on their own), `P` = `tests/test_publisher.py` (real
 `Blog` and `Publisher` writing into a temporary pages folder), `St` =
-`tests/test_store.py`.
+`tests/test_store.py`, `Cli` = `tests/test_cli.py` (the command through
+`main()`), `D` = `tests/test_daemon.py`, `Cf` = `tests/test_config.py`.
 
 `S:not-recognised` below means
 `S::test_stranger_and_anonymous_get_not_recognised_on_every_path_and_action`,
@@ -34,7 +35,9 @@ that no post and no file changed.
   `world.follow`. Lines inside a table are skipped, so a link in a table is
   not found. No author screen uses them.
 - The RNS link itself: handlers are called directly with a `data` dict and an
-  identity hash string. Task 8 wires `remote_identity` to that string.
+  identity hash string. The daemon's handler (`daemon.make_handler`) turns
+  `remote_identity` into that string; `D::test_author_gets_dashboard_over_a_real_link`
+  and the other `rns` tests in `D` cover it over a real link.
 - `S::test_follow_parses_pages_as_nomadnet_does` checks `world.follow`'s
   parser against the installed NomadNet 1.5.2 parser and
   `Browser.handle_link` on the screens' real pages. NomadNet is in the `dev`
@@ -192,6 +195,64 @@ with the edit screen. `[op]` below is the parametrisation id: `title`,
 | republish of a previously listed post | `P::test_republish_is_listed_without_delay` |
 | publishing through a screen does not list at once | `S::test_publish_from_post_view_writes_file` |
 | the daemon's timer rewrites the index when a delay runs out | `tests/test_daemon.py::test_new_post_reaches_index_after_listing_delay` (a real daemon with `listing_delay = 2`, real seconds) |
+| guard: a tick reads no posts until a listing change is due | `P::test_tick_reads_no_posts_until_a_listing_is_due` (three posts, 90 one-second ticks, exactly three reads) |
+| a failed index write is retried by the next tick | `P::test_tick_retries_after_a_failed_index_write` |
+| guard: the daemon logs a failing index once and retries every 60 s, not every second | `D::test_index_timer_logs_a_failure_once_and_retries_at_an_interval`; healthy: `D::test_index_timer_ticks_every_time_while_healthy` |
+
+### Device clock (regression: a router restarting with an older clock emptied the index)
+
+The dimension is the clock when the index is written, measured from the
+post's `first_published_at`. Rule (`core.is_listed`): withheld only while
+`0 <= now - first_published_at < listing_delay`. Each row runs after a
+restart (`P::test_listing_after_restart_with_clock_at[...]`) and with the
+clock stepping while the publisher runs
+(`P::test_listing_when_clock_steps_while_running[...]`).
+
+| Clock | Expected | Cell |
+|---|---|---|
+| 30 days behind (restart without a real-time clock) | listed | `[30-days-behind]` in both tests (the reproduction) |
+| 1 s behind | listed | `[1s-behind]` in both |
+| exactly at publish | withheld | `[at-publish]` in both |
+| fresh post inside the delay (delay - 1 s) | withheld | `[inside-delay]` in both |
+| exactly at the delay | listed | `[at-delay]` in both |
+| 1 day ahead (clock jumped forward, NTP) | listed | `[1-day-ahead]` in both |
+| a listed post, clock then steps 30 days back while running | still listed | `P::test_listed_post_stays_listed_when_clock_steps_back_while_running` |
+
+### Output folder (regression: files were owned by name only, so a changed folder overwrote foreign files and left old pages public)
+
+The dimension is which config value moved the output folder, against what
+is on each side. Rows apply to `blog_dir` and `pages_dir` alike, as the
+parameter `[blog_dir]` / `[pages_dir]`.
+
+| Old folder | New folder | Expected | Cell |
+|---|---|---|---|
+| has the published pages | foreign files only | pages move; old folder keeps only its foreign file; new foreign files byte-identical; later publish suffixes past a foreign slug; unpublish touches only the new folder | `P::test_changed_folder_moves_pages_and_leaves_foreign_files_alone[...]`; through the command `Cli::test_rebuild_after_the_folder_changed[...]` (second half) |
+| has the published pages | foreign `index.mu` | refuses (`FileConflict` naming it) in `check_folder` and `rebuild`; both folders unchanged | `P::test_changed_folder_with_foreign_index_refuses_and_changes_nothing[...]`; `Cli::test_rebuild_after_the_folder_changed[...]` (first half); `rns-blog run`: `D::test_moved_blog_dir_with_foreign_index_refuses_to_start` (release-check 6.2) |
+| has the published pages | foreign file at a published post's address | refuses, naming it; both folders unchanged | `P::test_changed_folder_with_foreign_file_at_published_address_refuses[...]` |
+| gone | empty | pages written to the new folder, old folder not re-created | `P::test_changed_folder_when_old_folder_is_gone[...]` |
+| an old page cannot be removed | empty | stops with `PublishFailed` naming the old folder, nothing forgotten; the next start finishes the move | `P::test_changed_folder_when_old_page_cannot_be_removed_says_so_and_retries` (`pages_dir` only: `blog_dir` is the same code path) |
+| unchanged | unchanged | no-op; a rebuild failing part-way leaves every page in place | `P::test_unchanged_folder_rebuild_keeps_everything` |
+| the same folder by another path (a symlink) | same | no-op, as above | `P::test_same_folder_by_another_path_is_not_a_change` |
+| a database from before folders were recorded (version 1) | the configured folder | adopts the configured folder and keeps its records; its own `index.mu` is not foreign | `P::test_database_from_before_folders_were_recorded_keeps_its_files`; store migration `St::test_version_1_database_is_migrated_in_place` |
+| a database of an unknown version | n/a | refused with a `BlogError` naming file and version, database unchanged | `St::test_unknown_database_version_is_refused_and_left_alone[3, 99, banana]` |
+
+### One rns-blog per config directory
+
+| Value | Cell |
+|---|---|
+| `rebuild` while another holds the lock | `Cli::test_rebuild_refuses_while_another_rns_blog_uses_the_config_dir` |
+| `run` while another holds the lock, then after it is released | `D::test_run_refuses_while_another_holds_the_config_dir` |
+| two processes: `rebuild` and a second `run` while a real daemon runs | `D::test_rebuild_and_second_run_refuse_while_the_daemon_runs` (`rns`) |
+
+### Shutdown
+
+| Value | Cell |
+|---|---|
+| the store closes before Reticulum is taken down | `D::test_store_is_closed_before_reticulum_is_taken_down` |
+| a request after the store closed gets the error page; a tick does nothing | `D::test_request_after_close_gets_the_error_page_and_touches_nothing` |
+| a failed teardown is logged; a missing `RNS.exit_called` is warned | `D::test_failed_teardown_is_logged`, `D::test_missing_exit_called_is_warned` |
+| SIGTERM and SIGINT exit 0 | `D::test_sigterm_exits_zero[...]` (`rns`) |
+| a signal racing the stop flag | none: the deadlock the old `Event.set` could cause is a timing window no test reproduces |
 
 ### Pre-fill (rule: a value is pre-filled unless it contains `>` or a line break)
 
@@ -205,7 +266,10 @@ with the edit screen. `[op]` below is the parametrisation id: `title`,
 | plain title | pre-filled | `S::test_title_field_is_prefilled_and_saves` |
 | title with `>` | not pre-filled: shown as text above an empty field | `S::test_title_with_gt_is_not_prefilled` |
 | pre-filled value with backticks, `\|` and a link, saved unchanged | stored body byte-identical; the real NomadNet parser pre-fills the same value | `S::test_prefilled_line_saved_unchanged_is_byte_identical` |
-| pre-filled value with a combining mark, saved unchanged | **known issue**: NomadNet's `strip_modifiers` drops the mark from the page, so the saved line loses it | `S::test_prefilled_line_with_combining_mark_loses_it_known_issue` (`xfail(strict=True)`) |
+| pre-filled line with a decomposed accent, saved unchanged | kept: the core stored it in NFC, so there is no mark for `strip_modifiers` to drop | `S::test_prefilled_line_with_decomposed_accent_keeps_it`; every text entry point `C::test_text_is_stored_in_nfc[...]` |
+| pre-filled title with a decomposed accent, saved unchanged | kept, as above | `S::test_prefilled_title_with_decomposed_accent_keeps_it` |
+| pre-filled line with a mark that has no composed form, a soft hyphen, a zero-width joiner, a variation selector or an emoji modifier, saved unchanged | **known issue**: `strip_modifiers` drops it | `S::test_prefilled_line_loses_characters_nomadnet_strips_known_issue[...]` (`xfail(strict=True, raises=AssertionError)`, one case each) |
+| pre-filled title with the same characters | **known issue**, as above | `S::test_prefilled_title_loses_characters_nomadnet_strips_known_issue[...]` (same marker) |
 
 ### Line position (edit, insert, delete)
 
@@ -235,9 +299,11 @@ with the edit screen. `[op]` below is the parametrisation id: `title`,
 - Republishing a published post through a screen: none (see Publish).
 - Editing the only line of a body, in the core: none (covered on the screen
   by `S::test_edit_only_line`).
-- A pre-filled line with a combining mark loses the mark when saved
-  unchanged (known issue above). The cause is the client's
-  `strip_modifiers`; rns-blog cannot see it happen.
+- A pre-filled line or title loses what the client's `strip_modifiers`
+  drops and NFC cannot compose (known issues above); rns-blog cannot see it
+  happen.
+- A signal arriving in the window the old stop event could deadlock in:
+  none (see Shutdown).
 - Everything the harness does not model, listed above; the manual check
   against a real NomadNet node before release covers the rescan, the cache
   and the client's field parser on screen.

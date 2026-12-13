@@ -23,9 +23,9 @@ They do not model:
   then refetches. Checked by `release-check.md` 4.
 - **The client's field parser and `strip_modifiers`.** The screen tests
   compare their own parser against NomadNet 1.5.2's parser, but only for the
-  micron the screens produce. Other NomadNet versions are untested. NomadNet's
-  `strip_modifiers`, which drops combining marks and control characters from
-  the whole page, is not applied to pages in the screen tests (see 2.1).
+  micron the screens produce. Other NomadNet versions are untested. The
+  pre-fill tests in 2.1 apply NomadNet's real `strip_modifiers` to the page;
+  the other screen tests do not.
 - **Micron tables, partials, images, checkboxes and radio buttons** in the
   test client. No author screen uses them. A post body that uses them is
   emitted as written and not checked.
@@ -36,16 +36,26 @@ They do not model:
   `enable_transport = Yes`, no interface mode other than full, no packet loss
   or slow link. A 10 KB post over a slow interface is a manual step
   (`release-check.md` 7). A 20 000 byte field was tested over a local link only.
-- **RNS versions.** Tested on RNS 1.6.2. The daemon detects stamp support by
-  feature and was checked by reading RNS 1.4.1 and 1.6.2; it was not run on
-  1.4.1 or any other version.
+- **RNS versions.** Tested on RNS 1.6.2. `pyproject.toml` asks for `rns>=1.4`
+  because the daemon was checked against RNS 1.4.1 by reading its source; it
+  was not run on 1.4.1 or any version other than 1.6.2. Stamp support is
+  detected by feature.
 - **The router.** Nothing has run on an ImmortalWrt router. Not tested there:
   the aarch64 machine, Python 3.13, busybox, the procd script, the time the
   address preparation takes, and whether `sqlite3` is installed. The OpenWrt
   package list says `python3-light` lacks `sqlite3`; this was read from
   package definitions, not tried on a device (`release-check.md` 0.1).
 - **The service files** `contrib/rns-blog.init` and `contrib/rns-blog.service`
-  are examples. Neither was run.
+  are examples. Neither was run. That procd's plain `respawn` restarts the
+  daemon whatever its exit code, and that a retry limit of 0 means "never
+  give up", was read from procd's `service/instance.c` (current master), not
+  checked on a device or against the procd version ImmortalWrt ships.
+- **The device clock.** Post dates, and the listing delay, use the machine's
+  clock at the moment of publishing. A router without a real-time clock that
+  publishes before it has synced stores and shows that wrong date for good.
+  The index no longer empties when the clock is behind (a post is withheld
+  only while `0 <= now - first_published_at < listing_delay`, tested on both
+  sides of each boundary), but nothing corrects a wrong date.
 - **rns-page-node.** Never tried. The README says "should work, untested".
 - **ReTiCaBrowser.** Not run. It cannot identify itself, so it cannot log in
   to the author screens, and it ignores the `#!c=` cache header. Work for the
@@ -56,8 +66,10 @@ They do not model:
   viewer, and so on) are untested.
 - **Large numbers of posts.** There is no pagination and no test of a long
   list.
-- **Concurrency under load.** A single lock serialises requests and the index
-  timer. There is no test with many simultaneous authors.
+- **Concurrency under load.** One lock (`BlogServer.lock`) serialises every
+  request and the index timer, and a lock file stops a second `run` or a
+  `rebuild` on the same config directory. There is no test with many
+  simultaneous authors.
 - **Disk full, power loss mid-write, and a pages folder on a different
   filesystem from its temporary file.** Files are written by temporary name
   and rename; failure paths for an unwritable folder are tested, but not a
@@ -68,30 +80,44 @@ They do not model:
 Each of these has a test marked `xfail(strict=True)` in the suite, so the
 suite reports it and fails if the behaviour ever changes.
 
-### 2.1 A combining mark in a pre-filled line is lost
+### 2.1 Characters NomadNet strips are lost from a pre-filled line or title
 
-`tests/test_author_screens.py::test_prefilled_line_with_combining_mark_loses_it_known_issue`
+`tests/test_author_screens.py::test_prefilled_line_loses_characters_nomadnet_strips_known_issue`
+and `::test_prefilled_title_loses_characters_nomadnet_strips_known_issue`,
+each with five cases, marked `xfail(strict=True, raises=AssertionError)`.
 
-NomadNet's browser removes combining marks (Unicode category M) and control
-characters from the whole page before it parses it. A line like `café` written
-with a base `e` and a combining accent, shown in a pre-filled field, arrives
-in the field without the accent. If the author saves the line without noticing,
-the accent is gone from the stored line. Some emoji (those made of several
-code points, with variation selectors, skin-tone modifiers or joiners) and
-scripts that need combining marks are affected the same way. rns-blog cannot
-see it happen: the loss is in the client.
+NomadNet's browser runs the whole page through `strip_modifiers`
+(`nomadnet/util.py`) before it parses it. That drops combining marks
+(category M), format characters (category Cf, such as the soft hyphen U+00AD
+and the zero-width joiner U+200D), variation selectors (U+FE00 to U+FE0F)
+and emoji skin-tone modifiers (U+1F3FB to U+1F3FF). A line or title shown in
+a pre-filled field arrives in the field without them; if the author saves it
+unchanged, they are gone from the stored text. rns-blog cannot see it
+happen: the loss is in the client.
 
-What the test covers is the body line. Not covered by any test: the same loss
-in a pre-filled title; invisible format characters (category Cf); variation
-selectors; emoji modifiers.
+What rns-blog does about it: the core stores every title, body and line in
+Unicode NFC (`core._normalise_text`). An accent typed as a base letter plus
+a combining mark is stored as one composed letter where Unicode has one
+(`e` + U+0301 becomes U+00E9), and that survives
+(`test_prefilled_line_with_decomposed_accent_keeps_it`, and the same for
+titles). Still lost, one test case each, for lines and for titles:
 
-Mitigation: precomposed letters (for example U+00E9) survive. The controller
-ruled that the core would normalise incoming text to Unicode NFC so that most
-accented text is safe, but the code does not do this yet; no source file
-normalises text. Until it does, text typed with decomposed accents is at risk,
-and the README lists this as a known limit. Adding a line through "Append",
-"Replace whole body" or "Insert" is not affected (those fields are empty);
-only editing in place a line that contains such characters is.
+- a combining mark with no composed form (`q` + U+0303; also many letters
+  in scripts that rely on combining marks);
+- the soft hyphen;
+- the zero-width joiner (joined emoji fall apart into their parts);
+- variation selectors (a red heart emoji becomes the text heart);
+- emoji skin-tone modifiers.
+
+Adding text through New post, "Insert", "Append" or "Replace whole body" is
+not affected (those fields start empty); only editing in place a line or a
+title that holds such characters is.
+
+NFC itself changes a few characters the author may not expect: a handful of
+"singleton" code points are replaced by their canonical equivalent, for
+example U+2126 OHM SIGN becomes U+03A9 GREEK CAPITAL LETTER OMEGA, U+212B
+ANGSTROM SIGN becomes U+00C5, and the CJK compatibility ideographs
+(U+F900 onwards) become the unified ideographs. They look the same.
 
 ### 2.2 First contact from another Reticulum instance (documented fix, not a failure)
 
@@ -129,6 +155,9 @@ From `scenario-matrix.md`:
   through the real core, so the path runs, but no core test names it.
 - **Deleting the only line of a body, in the core.** Same:
   `S::test_delete_only_line` covers it, no core test does.
+- **A signal racing the stop.** The signal handler now only sets a plain
+  attribute the loop checks every second, which cannot deadlock the way
+  `threading.Event.set` could; no test reproduces the old timing window.
 
 The matrix has no other `none` cell. Cells marked `n/a` carry their reason in
 the matrix.
@@ -140,16 +169,9 @@ in plain words.
 
 ### Data and files
 
-- **Files are recorded by name only.** The publisher records the file names it
-  wrote, not the folder. If you change `pages_dir` or `blog_dir` after posts
-  exist, `rns-blog rebuild` or a publish could overwrite a file of the same
-  name in the new folder that rns-blog did not write. Do not change either
-  after publishing; if you must, move the files and the database together.
 - **Temporary files are opened without `O_NOFOLLOW` or `O_EXCL`.** Someone who
   can already write to the pages folder could plant a link at a temporary file
   name. It needs write access to that folder, which they would already have.
-- **The read-only-folder test fails when run as root**, because root can write
-  anywhere. Run the suite as a normal user.
 - **A blog title containing a backtick followed by `<` loses its heading
   form** on the public index.
 - **`delete` and `restore_post` are not revision-checked in SQL.** The core
@@ -158,58 +180,75 @@ in plain words.
 - **Only `\r\n` and `\r` count as line breaks.** Vertical tab, form feed,
   `U+0085` and `U+2028` pass through into text unchanged.
 - **A suffixed slug can be longer than 60 characters.**
-- **Duplicate entries in `authors` are not removed.** Harmless.
 - **`check_runnable` creates `blog.db` as a side effect** if it is missing.
-- **A body line that is exactly a backtick followed by `=`** is shown one
-  character short in the edit screen's literal block.
+- **A body line that is exactly a backslash, a backtick and `=`** (`` \`= ``)
+  is shown one character short in the edit screen's literal block: inside a
+  literal block NomadNet shows `` \`= `` as `` `= ``, which is how the screen
+  escapes a line that is exactly `` `= ``.
+- **Creating a post is not idempotent.** If the author's client times out on a
+  slow link after the daemon saved the draft, and the author sends it again,
+  there are two drafts. Delete the extra one.
+- **Every edit action answers with the whole edit screen**: the whole post,
+  plus about 190 bytes of links per body line. On LoRa, a long post makes
+  every action slow (a 100-line post is about 19 KB of links on each
+  answer).
+- **Moving the blog deletes by name.** When `pages_dir` or `blog_dir`
+  changes, rns-blog deletes from the old folder every file name it recorded
+  writing there. If someone replaced one of those files by hand after
+  rns-blog wrote it, that file is deleted too. Unpublish has always behaved
+  the same way.
+- **A version 1 database's files are taken to be in the configured folder.**
+  The first release recorded file names but not their folder. On the first
+  start after upgrading, rns-blog assumes they are in the folder configured
+  at that moment. If the config was changed in the same step as the upgrade,
+  the old pages are not removed from the old folder, and an `index.mu` in the
+  new folder counts as rns-blog's own. Upgrade first, start once, then change
+  the folder.
+- **The instance lock does not catch a copy of the config directory.** A copy
+  with its database points at the same folder with the same records and
+  would write over the original's pages. A second config directory with its
+  own database refuses to start instead (the first one's `index.mu` is
+  foreign to it).
 
 ### Daemon and shutdown
 
-- **A signal can race the shutdown.** Setting the stop event inside the signal
-  handler can in theory deadlock shutdown in a very small window.
-- **Teardown failures are swallowed.** If detaching from Reticulum fails on
-  exit, nothing is logged.
-- **The store closes after Reticulum is taken down**, not before. Every write
-  is committed at once, so no data is at risk.
-- **`RNS.exit_called` is a private RNS name.** If a future RNS drops it, exit
-  may behave differently, and the daemon does not warn.
-- **A failed address preparation never prints "Address reachable".** It prints
-  a line that it will try again at the next announce, up to 6 hours later.
+- **A failed address preparation never prints "Address reachable".** It says
+  it will try again: the daemon announces at once, which starts preparing the
+  address again, and then every 6 hours with each announce.
 - **Errors other than the expected ones** reaching the command line from the
   daemon are not all turned into one tidy line.
-- **A daemon whose `rebuild` hits a file it did not write** at startup exits
-  with an error; it does not try to continue with the other files.
+- **A daemon whose startup finds a file it did not write** in the way of the
+  index or a published post exits with an error naming the first such file;
+  it does not continue with the others.
 - **No title-less announce test.** Whether a blog with an empty `title`
   announces correctly is not tested.
 
 ### Tests
 
 - **A 2-second timing bound in a daemon test may flake** on a loaded machine.
-- **A 52-second path-request gate test** is slow and wants a `slow` marker.
 - **Two tests only fail under a broad mutation**, not a narrow one.
 - **The link round-trip test bypasses `world.follow`**, and the micron parser
   used by the screen tests lives in `tests/conftest.py`. Some render tests live
-  in `test_author_screens.py`. A few of the larger files (`pages.py`, 412
-  lines; `test_author_screens.py`, about 1400 lines) want splitting.
+  in `test_author_screens.py`. A few of the larger files (`pages.py`, about
+  410 lines; `test_author_screens.py`, about 1450 lines) want splitting.
 - **A missing `r` on a delete link** is reported as a change and the message
   text is duplicated.
 - **An unknown path requested by an author** is not tested.
 - **The multi-line body test** asserts the store, not what is rendered.
-- **The `xfail` markers** do not name the exception they expect
-  (`raises=...`), so an unrelated failure in those tests would also count as
-  expected.
+- **The `xfail` marker on the first-contact RNS test** (2.2) does not name the
+  exception it expects (`raises=...`), so an unrelated failure in that test
+  would also count as expected. The 2.1 markers name `AssertionError`.
 - **A free-port race in the test harness.** A port found free can be taken
   before it is used.
-- **The fixture identity under `tests/fixtures/stamped-node/`** has no README
-  note saying it is a test key and not a secret.
-- **The probe scripts** that produced `verified-constraints.md` were not
-  committed.
-- **`schema_version` in the database is written but never compared.** There is
-  no migration path yet. An invalid status passed to the store returns an
-  empty list.
+- **The probe scripts** that produced `verified-constraints.md` were one-off
+  scripts and were not kept; their output is quoted there.
+- **An invalid status passed to the store returns an empty list.**
 - **`pytest.raises(Exception)` is too broad** in one store test.
-- **`verified-constraints.md` has an out-of-date cross-reference** to a
-  "Decisions needed" section at its end, which was renamed "Decisions made".
+- **Two clock rows needed their own mutation run.**
+  `P::test_listing_when_clock_steps_while_running[30-days-behind]` and
+  `[1s-behind]` fail when the tick ignores a clock that moved back, but in
+  the batch that also inverts the listing rule the two mutations cancel out;
+  they were shown to fail with the first mutation alone.
 
 ## 5. Other limits, by design
 
@@ -217,9 +256,12 @@ in plain words.
 - Every author can change every post.
 - No comments, tags, search, feeds, images, attachments or pagination.
 - Titles are changed when saved: line breaks become spaces, backticks are
-  removed and `[` `]` become `(` `)`.
+  removed and `[` `]` become `(` `)`. Titles and bodies are stored in NFC.
 - A post body is the author's micron, emitted as written. Authors are trusted.
 - A deleted or unpublished post's address times out rather than showing "not
   found" until NomadNet restarts (NomadNet never deregisters a page).
 - The author address is announced. Anyone can reach it, and sees only the
   "not recognised" page.
+- Changing `pages_dir` or `blog_dir` moves the blog at the next start: pages
+  are removed from the old folder and written to the new one. Links to the
+  old addresses stop working.

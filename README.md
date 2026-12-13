@@ -48,7 +48,11 @@ only see a page saying they are not recognised.
   refuses to start without one. It never opens interfaces itself.
 - NomadNet (or another page server) serving pages from a folder on the same
   machine. rns-blog writes into that folder. NomadNet is what this was built
-  and tested against.
+  and tested against. NomadNet serves pages only when node hosting is on: in
+  its config file (`~/.nomadnetwork/config`), under `[node]`, set
+  `enable_node = yes` (the key in NomadNet 1.5.2; its default config ships
+  with `no`). Its pages folder is `~/.nomadnetwork/storage/pages` unless
+  `pages_path` is set in the same section.
 - Python's `sqlite3` module. On OpenWrt and ImmortalWrt it is a separate
   package:
 
@@ -56,10 +60,12 @@ only see a page saying they are not recognised.
   opkg install python3-sqlite3
   ```
 
-  The full `python3` package pulls it in. `python3-light` does not. Check with
-  `python3 -c "import sqlite3"` on the device; it should print nothing.
+  According to OpenWrt's package definitions, the full `python3` package
+  pulls it in and `python3-light` does not. That was read from the package
+  files, not tried on a device. Check with `python3 -c "import sqlite3"` on
+  the device; it should print nothing.
 
-The only Python dependency is `rns`.
+The only Python dependency is `rns` (1.4 or later).
 
 ## Install
 
@@ -74,8 +80,27 @@ pip install .
 ```
 
 On OpenWrt, `pip` may need to be installed first (`opkg install python3-pip`).
-Install into a virtual environment if you prefer; the service files below
-assume `rns-blog` is on the service's `PATH`.
+If `rns` came from the system package manager (for example `opkg install
+python3-rns` or your distribution's package), install rns-blog without
+letting pip fetch a second copy of `rns`:
+
+```
+pip install --no-deps .
+```
+
+If pip refuses with "externally-managed-environment" (Debian, Ubuntu,
+recent Fedora and others), install into a virtual environment instead:
+
+```
+python3 -m venv ~/rns-blog-venv
+```
+
+```
+~/rns-blog-venv/bin/pip install .
+```
+
+The command is then `~/rns-blog-venv/bin/rns-blog`. Use that full path in
+the service files below.
 
 ## Set up
 
@@ -99,14 +124,25 @@ command.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `title` | `"My blog"` | The blog's name. Shown at the top of the public index and used as the announce name. |
-| `authors` | `[]` | List of identity hashes (32 hex characters) allowed to write. Must not be empty to run. Hashes pasted with `<...>` or colons are accepted. |
-| `pages_dir` | `"~/.nomadnetwork/storage/pages"` | The page server's pages folder. Must exist and be writable. |
-| `blog_dir` | `"blog"` | Folder inside `pages_dir` that rns-blog writes to. A plain name: no slash, not starting with a dot. |
-| `home_link` | `":/page/index.mu"` | Where the "Home" link on the public index points. Empty (`""`) leaves it out. |
+| `title` | `"My blog"` | The blog's name. Shown at the top of the public index and used as the announce name. One line, not empty. |
+| `authors` | `[]` | List of identity hashes (32 hex characters) allowed to write. Must not be empty to run. Hashes pasted with `<...>` or colons are accepted; a hash listed twice counts once. |
+| `pages_dir` | `"~/.nomadnetwork/storage/pages"` | The page server's pages folder. An absolute path (it may start with `~`). Must exist and be writable. |
+| `blog_dir` | `"blog"` | Folder inside `pages_dir` that rns-blog writes to. Letters, digits, `.`, `-` and `_` only, not starting with a dot. |
+| `home_link` | `":/page/index.mu"` | Where the "Home" link on the public index points. Empty (`""`) leaves it out. No backtick, `]` or line break. |
 | `cache_seconds` | `300` | How long, in seconds, a reader's NomadNet client may cache a public page. |
 | `listing_delay` | `90` | Seconds between publishing a post and listing it on the index. See step 3. |
 
+The config is read when the daemon starts. After editing it, restart the
+daemon.
+
+Changing `pages_dir` or `blog_dir` after posts are published moves the
+blog. At the next start (or `rns-blog rebuild`), rns-blog removes the pages
+it wrote from the old folder, if that folder still exists, and writes every
+published post and the index into the new one. It never touches other files
+in either folder. If the new folder already holds an `index.mu`, or a file
+at a published post's address, that rns-blog did not write, it refuses to
+start, names the file, and leaves both folders as they were. Remember to
+update the "Read my blog" link on your node's home page (step 7).
 ### 3. Let NomadNet see new posts
 
 NomadNet reads the list of page files when it starts. A page file created
@@ -202,6 +238,16 @@ have no stamps and skip this.
 If the daemon prints `no Reticulum shared instance is running; start rnsd (or
 NomadNet) first`, start `rnsd` (or NomadNet) and run it again.
 
+Only one rns-blog at a time can use a config directory. `run` and `rebuild`
+hold a lock on the file `lock` in it while they work; a second `run`, or a
+`rebuild` while the daemon runs, stops at once with `another rns-blog ... is
+using <config dir>; stop it first`. The lock is released when the process
+ends, however it ends.
+
+Post dates come from the machine's clock when you publish. A router without
+a battery-backed clock may start with the wrong time until it syncs over the
+network; a post published then gets that wrong date, and keeps it.
+
 ### 6. Turn on "identify on connect" in NomadNet
 
 The daemon can only recognise you if NomadNet sends your identity when it
@@ -235,10 +281,13 @@ the paths and user before use.
 
 ### OpenWrt / ImmortalWrt (procd)
 
-`contrib/rns-blog.init` is a procd init script. It starts at boot after
-`rnsd`, restarts the daemon if it dies, and assumes the config is in
-`/root/.rns-blog` and Reticulum's in `/root/.reticulum`. Edit those two paths
-if yours differ.
+`contrib/rns-blog.init` is a procd init script. It starts the daemon at
+boot and restarts it whenever it exits, 10 seconds later, without giving up.
+It has three paths at the top: `PROG`, the `rns-blog` command
+(`/usr/bin/rns-blog`), `CONFIG_DIR` (`/root/.rns-blog`) and `RNS_CONFIG_DIR`
+(`/root/.reticulum`). Edit them to match your install. To find the command,
+run `command -v rns-blog` (with the virtual environment active, if you used
+one).
 
 ```
 cp contrib/rns-blog.init /etc/init.d/rns-blog
@@ -256,15 +305,20 @@ chmod +x /etc/init.d/rns-blog
 /etc/init.d/rns-blog start
 ```
 
-procd orders services by their `START` number. The script uses 99. Make sure
-the init script that runs `rnsd` has a lower number. If rns-blog starts first
-it exits with "no Reticulum shared instance is running" and procd restarts it,
-so it still comes up, after a delay.
+procd starts services in order of their `START` number. The script uses 99,
+so it starts after `rnsd` only if the init script that runs `rnsd` has a
+lower number; check it. If rns-blog starts first it exits with "no Reticulum
+shared instance is running" and procd restarts it, so it still comes up,
+after a delay.
 
 ### systemd
 
-`contrib/rns-blog.service` is a unit that starts after `rnsd.service`. Edit
-`User=` and the two paths to suit you.
+`contrib/rns-blog.service` is a unit that starts after `rnsd.service` and
+restarts the daemon whenever it exits (`Restart=always`: RNS ends the process
+with exit code 0 when it loses the shared instance). Edit `User=` and the
+four paths: `HOME` in `Environment=`, and in `ExecStart=` the `rns-blog`
+command, the config directory and Reticulum's config directory. For a
+virtual environment the command is `<venv>/bin/rns-blog`.
 
 ```
 cp contrib/rns-blog.service /etc/systemd/system/rns-blog.service
@@ -320,33 +374,64 @@ stale author screen.
 
 ### Known limits when editing
 
-Text with combining accents, and some emoji, can lose marks when you edit a
-line through a pre-filled field in NomadNet. NomadNet removes combining marks
-from the whole page before it shows it, so the pre-filled value arrives
-without them and is saved that way. Check lines that contain such characters
-after editing them. Writing a post with the New post screen or the "Append" or
-"Replace whole body" fields is not affected; only editing a line in place
-through a pre-filled field is.
+NomadNet removes some characters from the whole page before it shows it:
+combining marks, invisible format characters (such as the soft hyphen and
+the zero-width joiner), emoji variation selectors and skin-tone modifiers.
+So when a line or a title holding them is pre-filled into a field, the field
+arrives without them, and saving it saves them lost.
+
+rns-blog stores text in Unicode NFC, so an accent typed as a letter plus a
+combining mark is stored as one composed letter (for example `é`), which
+NomadNet leaves alone. What is still at risk when you edit a line, or the
+title, in place:
+
+- a combining mark with no composed form (for example `q̃`, and many
+  letters in scripts that depend on combining marks);
+- soft hyphens and zero-width joiners (joined emoji such as 👩‍💻 fall
+  apart);
+- emoji variation selectors (❤️ becomes ❤) and skin-tone modifiers.
+
+Check such lines and titles after editing them. Writing a post with the New
+post screen, "Insert", "Append" or "Replace whole body" is not affected,
+because those fields start empty.
 
 ## Rebuilding the files
 
-If you edit the database by hand, move `pages_dir`, or wipe the pages folder,
-regenerate every file from the database:
+To regenerate every file from the database, for example after editing the
+database by hand or wiping the pages folder:
 
 ```
 rns-blog rebuild
 ```
 
-This does not need the daemon or Reticulum to be running. It writes every
-published post and the index, and deletes files rns-blog wrote that no longer
-belong to a published post. The index lists only posts whose `listing_delay`
-has passed.
+This does not need Reticulum to be running, and refuses to run while the
+daemon is running (stop the daemon first; starting the daemon rebuilds
+anyway). It writes every published post and the index, and deletes files
+rns-blog wrote that no longer belong to a published post. The index lists
+only posts whose `listing_delay` has passed. If `pages_dir` or `blog_dir`
+changed since the last run, it moves the blog as described under
+"Configuration keys".
+
+The lock is per config directory. A second config directory with its own
+`blog.db` pointed at the same folder refuses to start, because the first
+one's `index.mu` is not its own. A copy of the config directory, database
+included, is not caught: it would write over the same pages. Do not run a
+copy against a folder the original still uses.
 
 rns-blog will not overwrite or delete a file in the pages folder that it did
 not write. If `blog/index.mu` already exists and is not rns-blog's, the daemon
 refuses to start and says which file. Move it or choose another `blog_dir`. If
 a post's page would land on a file that is not rns-blog's, the post gets the
 next free address (the slug with a number added) instead.
+
+## Adding an API later
+
+There is no API yet. One can be added at the daemon's own address, under a
+path such as `/api/`, calling the same `Blog` core the author screens call.
+The daemon serialises every call into `Blog` and `Publisher` with one lock
+(`BlogServer.lock`): requests arrive on RNS's threads, and neither the core
+nor the publisher locks across an operation. API handlers must take that
+same lock.
 
 ## Page servers other than NomadNet
 
@@ -377,6 +462,13 @@ work once the app can identify.
   pages folder, and create it if needed.
 - **`... exists and was not written by rns-blog`**: a file with the same name
   is in the way. Move it or choose another `blog_dir`.
+- **`another rns-blog ... is using <config dir>`**: the daemon (or a
+  rebuild) is already running with this config directory. Stop it first.
+- **`the blog folder moved from ... could not be removed`**: after a change
+  of `pages_dir` or `blog_dir`, an old page could not be deleted. Delete it
+  by hand and start again.
+- **`... has database version ...`**: the database was written by a newer
+  rns-blog. Use that version.
 - **The author address times out right after first start**: the daemon may
   still be preparing the address (see step 5), or has just started and
   announced. Wait for `Address reachable:` in its output, then try again. After
@@ -402,7 +494,8 @@ pytest
 ```
 
 The suite starts real `rnsd` processes on temporary configs and takes about
-two minutes. It never touches `~/.reticulum` or a real NomadNet.
+two minutes. It never touches `~/.reticulum` or a real NomadNet. `pytest -m
+"not rns"` skips the tests that start `rnsd` and runs in seconds.
 
 `docs/release-check.md` is the manual pass to run against a real NomadNet node
 and client before a release. `docs/known-gaps.md` lists what the tests do not
