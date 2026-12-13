@@ -103,18 +103,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init":
             return _init(config_dir)
+        if args.command == "run":
+            from . import daemon  # Task 8; imported late so the other commands work without it
+
+            # The daemon loads and checks the config itself.
+            return daemon.run(config_dir, args.rnsconfig) or 0
         config = load_config(config_dir)
         if args.command == "address":
             print(author_address(config))
             return 0
         if args.command == "rebuild":
             return _rebuild(config)
-        if args.command == "run":
-            check_runnable(config)
-            from . import daemon  # Task 8; imported late so the other commands work without it
-
-            return daemon.run(config, args.rnsconfig) or 0
-    except BlogError as exc:
+    except (BlogError, OSError) as exc:
         print(f"rns-blog: {exc}", file=sys.stderr)
         return 1
     parser.error(f"unknown command {args.command!r}")

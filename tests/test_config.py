@@ -14,7 +14,7 @@ from rns_blog.config import (
     load_config,
     write_default_config,
 )
-from rns_blog.errors import ConfigError
+from rns_blog.errors import ConfigError, FileConflict
 from rns_blog.publisher import Publisher
 from rns_blog.store import Store
 
@@ -244,7 +244,7 @@ def test_check_runnable_rejects_foreign_index(tmp_path):
     config = runnable(tmp_path)
     config.out_dir.mkdir()
     (config.out_dir / "index.mu").write_text("someone else's page")
-    with pytest.raises(Exception) as caught:
+    with pytest.raises(FileConflict) as caught:
         check_runnable(config)
     assert "index.mu" in str(caught.value)
     assert "blog_dir" in str(caught.value)

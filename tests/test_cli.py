@@ -179,36 +179,62 @@ def test_no_subcommand_prints_help_and_returns_2(capsys):
     assert "init" in out and "rebuild" in out and "address" in out and "run" in out
 
 
+def test_os_errors_exit_1_without_traceback(tmp_path, capsys):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a folder")
+    code, out, err = run(capsys, "--config", str(blocker / "cfg"), "init")
+    assert code == 1
+    assert out == ""
+    assert err.startswith("rns-blog: ")
+    assert "Traceback" not in err
+    assert err.count("\n") == 1
+
+
 # --- run ---------------------------------------------------------------------
 
 
-def test_run_calls_the_daemon_with_config_and_rnsconfig(cfg, tmp_path, capsys, monkeypatch):
-    init(capsys, cfg)
-    pages = tmp_path / "pages"
-    pages.mkdir()
-    set_config(cfg, pages)
+def fake_daemon(monkeypatch, result):
     calls = []
 
-    def fake_run(config, rnsconfig=None):
-        calls.append((config, rnsconfig))
-        return 0
+    def fake_run(config_dir, rnsconfig=None):
+        calls.append((config_dir, rnsconfig))
+        return result
 
     monkeypatch.setitem(sys.modules, "rns_blog.daemon", types.SimpleNamespace(run=fake_run))
+    return calls
+
+
+def test_run_hands_the_config_dir_and_rnsconfig_to_the_daemon(cfg, tmp_path, capsys, monkeypatch):
+    calls = fake_daemon(monkeypatch, 0)
     code, _, err = run(capsys, "--config", str(cfg), "run", "--rnsconfig", str(tmp_path / "rns"))
     assert code == 0, err
-    assert len(calls) == 1
-    config, rnsconfig = calls[0]
-    assert config.authors == (AUTHOR,)
-    assert rnsconfig == str(tmp_path / "rns")
+    assert calls == [(cfg, str(tmp_path / "rns"))]
+    assert isinstance(calls[0][0], Path)
 
 
-def test_run_refuses_an_unrunnable_config(cfg, capsys, monkeypatch):
-    init(capsys, cfg)  # authors is empty
-    calls = []
-    monkeypatch.setitem(
-        sys.modules, "rns_blog.daemon", types.SimpleNamespace(run=lambda *a, **k: calls.append(a))
-    )
+def test_run_without_rnsconfig_passes_none(cfg, capsys, monkeypatch):
+    calls = fake_daemon(monkeypatch, 0)
+    run(capsys, "--config", str(cfg), "run")
+    assert calls == [(cfg, None)]
+
+
+def test_run_expands_tilde_in_the_config_dir(home, capsys, monkeypatch):
+    calls = fake_daemon(monkeypatch, 0)
+    run(capsys, "run")
+    assert calls == [(home / ".rns-blog", None)]
+
+
+@pytest.mark.parametrize("result, expected", [(None, 0), (0, 0), (3, 3)])
+def test_run_returns_the_daemons_result(cfg, capsys, monkeypatch, result, expected):
+    fake_daemon(monkeypatch, result)
+    code, _, _ = run(capsys, "--config", str(cfg), "run")
+    assert code == expected
+
+
+def test_run_leaves_config_checks_to_the_daemon(cfg, capsys, monkeypatch):
+    # No config file exists; the CLI must not complain before the daemon is called.
+    calls = fake_daemon(monkeypatch, 0)
     code, _, err = run(capsys, "--config", str(cfg), "run")
-    assert code == 1
-    assert "authors" in err
-    assert calls == []
+    assert code == 0, err
+    assert len(calls) == 1
+
