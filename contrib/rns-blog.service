@@ -1,0 +1,27 @@
+# Example systemd unit for rns-blog. Not tested on a device.
+# Copy to /etc/systemd/system/rns-blog.service, then:
+#   systemctl daemon-reload
+#   systemctl enable --now rns-blog
+#
+# Edit User, the paths and ExecStart to match your install. This assumes an
+# rnsd.service unit that runs the shared Reticulum instance. If NomadNet runs
+# the shared instance instead, change After= and Requires= to its unit.
+
+[Unit]
+Description=rns-blog, a blog for a Reticulum node
+After=rnsd.service
+Requires=rnsd.service
+
+[Service]
+Type=simple
+User=reticulum
+Environment=HOME=/home/reticulum
+ExecStart=/usr/local/bin/rns-blog --config /home/reticulum/.rns-blog run --rnsconfig /home/reticulum/.reticulum
+Restart=on-failure
+RestartSec=5
+# The daemon stops on SIGTERM within a few seconds. While it is preparing its
+# address on first start it cancels that first. Allow 30 s before SIGKILL.
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

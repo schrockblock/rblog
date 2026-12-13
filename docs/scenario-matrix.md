@@ -191,7 +191,7 @@ with the edit screen. `[op]` below is the parametrisation id: `title`,
 | restart, at or after the threshold | `P::test_listing_delay_survives_restart` (second half) |
 | republish of a previously listed post | `P::test_republish_is_listed_without_delay` |
 | publishing through a screen does not list at once | `S::test_publish_from_post_view_writes_file` |
-| the daemon's timer rewrites the index when a delay runs out | Task 8 |
+| the daemon's timer rewrites the index when a delay runs out | `tests/test_daemon.py::test_new_post_reaches_index_after_listing_delay` (a real daemon with `listing_delay = 2`, real seconds) |
 
 ### Pre-fill (rule: a value is pre-filled unless it contains `>` or a line break)
 
