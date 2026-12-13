@@ -95,6 +95,19 @@ def _open_blocks(lines: list[str]) -> tuple[bool, bool]:
     return literal, table
 
 
+def close_blocks(lines: list[str]) -> list[str]:
+    """Lines to put after an author's micron so that nothing it left open (a
+    literal block, a table, formatting, heading indentation) swallows what
+    follows."""
+    literal_open, table_open = _open_blocks(lines)
+    closing = []
+    if literal_open:
+        closing.append(LITERAL)
+    if table_open:
+        closing.append(TABLE)
+    return closing + [RESET, DEPTH_RESET]
+
+
 def _page(lines: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
@@ -118,17 +131,14 @@ def render_public_index(
 
 def render_public_post(post: Post, cache_seconds: int, blog_dir: str) -> str:
     body = split_lines(post.body)
-    literal_open, table_open = _open_blocks(body)
     lines = [
         _cache_header(cache_seconds),
         heading(post.title),
         format_date(post.first_published_at),
         "",
         *body,
+        *close_blocks(body),
+        DIVIDER,
+        link(INDEX_LABEL, page_path(blog_dir, "index.mu")),
     ]
-    if literal_open:
-        lines.append(LITERAL)
-    if table_open:
-        lines.append(TABLE)
-    lines += [RESET, DEPTH_RESET, DIVIDER, link(INDEX_LABEL, page_path(blog_dir, "index.mu"))]
     return _page(lines)
