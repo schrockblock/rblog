@@ -7,7 +7,14 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+from .errors import DatabaseError
+
+# Version 1 recorded the names of the files the publisher wrote. Version 2
+# also records the folder they are in (meta key `output_folder`), so a
+# change of folder is noticed. A version 1 database is migrated in place;
+# its folder is unknown until the publisher adopts the configured one.
+SCHEMA_VERSION = 2
+_KNOWN_VERSIONS = ("1", "2")
 
 _COLUMNS = (
     "id, title, body, status, slug, revision, author, created_at, "
@@ -19,11 +26,15 @@ _UPDATABLE = frozenset(
     {"title", "body", "status", "slug", "first_published_at", "published_at"}
 )
 
-_SCHEMA = """
+_META = """
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
-);
+)
+"""
+
+_TABLES = (
+    """
 CREATE TABLE IF NOT EXISTS posts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
@@ -36,11 +47,16 @@ CREATE TABLE IF NOT EXISTS posts (
     updated_at REAL NOT NULL,
     first_published_at REAL,
     published_at REAL
-);
+)
+""",
+    """
 CREATE TABLE IF NOT EXISTS files (
     name TEXT PRIMARY KEY
-);
-"""
+)
+""",
+)
+
+_OUTPUT_FOLDER = "output_folder"
 
 
 @dataclass(frozen=True)
@@ -62,12 +78,33 @@ class Store:
     def __init__(self, path: str | Path):
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(str(path), check_same_thread=False)
-        with self._lock, self._conn:
-            self._conn.executescript(_SCHEMA)
-            self._conn.execute(
-                "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
-                (str(SCHEMA_VERSION),),
+        try:
+            with self._lock, self._conn:
+                self._open(path)
+        except BaseException:
+            self._conn.close()
+            raise
+
+    def _open(self, path) -> None:
+        """Create a new database, migrate a version 1 one, or refuse one
+        this code does not know, before writing anything to it."""
+        self._conn.execute(_META)
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+        version = row[0] if row else None
+        if version is not None and version not in _KNOWN_VERSIONS:
+            raise DatabaseError(
+                f"{path} has database version {version}, which this rns-blog does "
+                f"not know (it reads versions {' and '.join(_KNOWN_VERSIONS)}); "
+                "use the rns-blog that wrote it"
             )
+        for table in _TABLES:
+            self._conn.execute(table)
+        self._conn.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)",
+            (str(SCHEMA_VERSION),),
+        )
 
     def close(self) -> None:
         with self._lock:
@@ -178,3 +215,29 @@ class Store:
         with self._lock:
             rows = self._conn.execute("SELECT name FROM files").fetchall()
         return {r[0] for r in rows}
+
+    def output_folder(self) -> str | None:
+        """The folder the recorded files are in, or None if not recorded
+        yet (a new database, or one migrated from version 1)."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM meta WHERE key = ?", (_OUTPUT_FOLDER,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def set_output_folder(self, folder: str) -> None:
+        """Record the folder, keeping the recorded files."""
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                (_OUTPUT_FOLDER, folder),
+            )
+
+    def move_output(self, folder: str) -> None:
+        """Record a new folder and forget every recorded file, at once."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM files")
+            self._conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                (_OUTPUT_FOLDER, folder),
+            )

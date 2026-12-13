@@ -53,6 +53,8 @@ from rns_harness import (
     run_command,
     start_shared_instance,
 )
+from rns_blog.config import build_publisher, load_config
+from rns_blog.core import Blog
 from rns_blog.daemon import BlogServer, address_needs_preparing, make_handler
 from rns_blog.store import Store
 
@@ -656,9 +658,23 @@ def test_startup_failure_prints_one_line_and_starts_nothing(tmp_path):
     foreign = pages_dir / "blog" / "hello.mu"
     foreign.parent.mkdir()
     foreign.write_text("someone else's page\n", encoding="utf-8")
+    rnsconfig = isolated_rnsconfig(tmp_path)
+
+    result = run_refused(config_dir, rnsconfig, home, tmp_path)
+
+    stderr = result.stderr.decode("utf-8")
+    assert "hello.mu" in stderr
+    assert foreign.read_text(encoding="utf-8") == "someone else's page\n"
+    assert not (pages_dir / "blog" / "index.mu").exists()
+    assert not (rnsconfig / "storage").exists()
+    assert not (home / ".reticulum").exists()
+
+
+def isolated_rnsconfig(tmp_path: Path) -> Path:
+    """A Reticulum config with its own ports and no interfaces: if Reticulum
+    did start, it would touch nothing real."""
     rnsconfig = tmp_path / "rnsconfig"
     rnsconfig.mkdir()
-    # Isolated ports, no interfaces: if Reticulum did start, it would touch nothing real.
     (rnsconfig / "config").write_text(
         "[reticulum]\n  share_instance = Yes\n"
         f"  instance_name = rnsblogtest-fail-{free_port()}\n"
@@ -668,20 +684,53 @@ def test_startup_failure_prints_one_line_and_starts_nothing(tmp_path):
         "[interfaces]\n",
         encoding="utf-8",
     )
+    return rnsconfig
 
+
+def run_refused(config_dir: Path, rnsconfig: Path, home: Path, cwd: Path):
+    """Run `rns-blog run`, which must refuse on one line, exit 1 and print
+    nothing on stdout."""
     result = subprocess.run(
         [RNS_BLOG, "--config", config_dir, "run", "--rnsconfig", rnsconfig],
         env={"PATH": "/usr/bin:/bin", "HOME": str(home), "PYTHONSAFEPATH": "1"},
-        cwd=tmp_path, capture_output=True, timeout=30,
+        cwd=cwd, capture_output=True, timeout=30,
     )
-
     stderr = result.stderr.decode("utf-8")
-    assert result.returncode == 1
+    assert result.returncode == 1, stderr
     assert stderr.startswith("rns-blog: ") and stderr.count("\n") == 1, stderr
-    assert "hello.mu" in stderr
     assert "Traceback" not in stderr
     assert result.stdout == b""
-    assert foreign.read_text(encoding="utf-8") == "someone else's page\n"
-    assert not (pages_dir / "blog" / "index.mu").exists()
+    return result
+
+
+def test_moved_blog_dir_with_foreign_index_refuses_to_start(tmp_path):
+    """release-check.md 6.2: after publishing, blog_dir is pointed at a new
+    folder holding a hand-made index.mu. The daemon refuses to start, names
+    the file, and changes nothing in either folder."""
+    home = tmp_path / "home"
+    home.mkdir()
+    author = RNS.Identity()
+    config_dir, pages_dir = write_blog_config(tmp_path, author)
+    config = load_config(config_dir)
+    store = Store(config.db_path)
+    try:
+        blog = Blog(store, config.authors, output=build_publisher(config, store))
+        draft = blog.create_draft(author.hash.hex(), "Hello", "first line")
+        blog.publish(author.hash.hex(), draft.id, draft.revision)
+    finally:
+        store.close()
+    old = pages_dir / "blog"
+    old_files = {p.name: p.read_bytes() for p in old.iterdir()}
+    with open(config_dir / "config.toml", "a", encoding="utf-8") as handle:
+        handle.write('blog_dir = "notes"\n')
+    new_index = pages_dir / "notes" / "index.mu"
+    new_index.parent.mkdir()
+    new_index.write_bytes(b"the node's own index\n")
+    rnsconfig = isolated_rnsconfig(tmp_path)
+
+    result = run_refused(config_dir, rnsconfig, home, tmp_path)
+
+    assert str(new_index) in result.stderr.decode("utf-8")
+    assert new_index.read_bytes() == b"the node's own index\n"
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == old_files
     assert not (rnsconfig / "storage").exists()
-    assert not (home / ".reticulum").exists()

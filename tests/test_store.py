@@ -3,6 +3,7 @@ import threading
 
 import pytest
 
+from rns_blog.errors import BlogError
 from rns_blog.store import Post, Store
 
 AUTHOR = "a" * 32
@@ -180,6 +181,101 @@ def test_data_survives_reopen(tmp_path):
         assert second.slug_in_use("title")
     finally:
         second.close()
+
+
+def schema_version(path):
+    conn = sqlite3.connect(str(path))
+    try:
+        return conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_new_database_is_version_2_with_no_output_folder(tmp_path):
+    path = tmp_path / "blog.db"
+    Store(path).close()
+
+    assert schema_version(path) == "2"
+    store = Store(path)
+    try:
+        assert store.output_folder() is None
+    finally:
+        store.close()
+
+
+def test_output_folder_round_trips_and_moving_forgets_files(tmp_path):
+    path = tmp_path / "blog.db"
+    store = Store(path)
+    store.set_output_folder("/srv/pages/blog")
+    store.record_file("a.mu")
+    store.close()
+
+    store = Store(path)
+    try:
+        assert store.output_folder() == "/srv/pages/blog"
+        assert store.recorded_files() == {"a.mu"}
+        store.move_output("/srv/pages/notes")
+        assert store.output_folder() == "/srv/pages/notes"
+        assert store.recorded_files() == set()
+    finally:
+        store.close()
+
+
+# The schema of the first release: file names with no folder.
+VERSION_1 = """
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL,
+    status TEXT NOT NULL, slug TEXT UNIQUE, revision INTEGER NOT NULL,
+    author TEXT NOT NULL, created_at REAL NOT NULL, updated_at REAL NOT NULL,
+    first_published_at REAL, published_at REAL
+);
+CREATE TABLE files (name TEXT PRIMARY KEY);
+INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+INSERT INTO posts VALUES (1, 'Hello', 'one', 'published', 'hello', 3, '{author}',
+                          100.0, 200.0, 150.0, 150.0);
+INSERT INTO files (name) VALUES ('hello.mu'), ('index.mu');
+"""
+
+
+def make_database(path, script):
+    conn = sqlite3.connect(str(path))
+    try:
+        conn.executescript(script)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_version_1_database_is_migrated_in_place(tmp_path):
+    path = tmp_path / "blog.db"
+    make_database(path, VERSION_1.format(author=AUTHOR))
+
+    store = Store(path)
+    try:
+        post = store.get_post(1)
+        assert (post.title, post.status, post.slug, post.revision) == ("Hello", "published", "hello", 3)
+        assert store.recorded_files() == {"hello.mu", "index.mu"}
+        # The folder the old files were written to was never recorded.
+        assert store.output_folder() is None
+    finally:
+        store.close()
+    assert schema_version(path) == "2"
+
+
+@pytest.mark.parametrize("version", ["3", "99", "banana"])
+def test_unknown_database_version_is_refused_and_left_alone(tmp_path, version):
+    path = tmp_path / "blog.db"
+    make_database(path, VERSION_1.format(author=AUTHOR).replace(
+        "('schema_version', '1')", f"('schema_version', '{version}')"))
+
+    with pytest.raises(BlogError) as caught:
+        Store(path)
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert version in message
+    assert schema_version(path) == version
 
 
 def test_concurrent_updates_only_one_wins(store):

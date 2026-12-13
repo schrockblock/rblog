@@ -681,21 +681,78 @@ def test_prefilled_line_saved_unchanged_is_byte_identical(world, nomadnet_parser
     assert only_post(world).body == body
 
 
+DECOMPOSED_CAFE = "café au lait"  # e followed by U+0301 COMBINING ACUTE ACCENT
+
+
+def test_prefilled_line_with_decomposed_accent_keeps_it(world):
+    """The author types a decomposed accent. The core stores it composed
+    (NFC), so NomadNet's strip_modifiers, which drops combining marks from
+    the page, has no mark to drop when the line is pre-filled."""
+    strip_modifiers = import_nomadnet().strip_modifiers
+    body = f"first\n{DECOMPOSED_CAFE}"
+    edit = edit_screen(world, "Hello World", body)
+    page = strip_modifiers(world.follow(edit, "Edit", nth=2)) + "\n"
+
+    world.follow(page, "Save")
+
+    assert only_post(world).body == "first\ncafé au lait"
+
+
+def test_prefilled_title_with_decomposed_accent_keeps_it(world):
+    strip_modifiers = import_nomadnet().strip_modifiers
+    edit = strip_modifiers(edit_screen(world, DECOMPOSED_CAFE, "body")) + "\n"
+
+    world.follow(edit, "Save title")
+
+    assert only_post(world).title == "café au lait"
+
+
+# Characters that strip_modifiers drops and NFC cannot save, because they
+# have no composed form or are not marks at all. Each is lost when a line
+# or title holding it is pre-filled and saved unchanged.
+STRIPPED = {
+    "mark-with-no-composed-form": "q̃",  # q + COMBINING TILDE
+    "soft-hyphen": "hy­phen",  # U+00AD, a format character (Cf)
+    "zero-width-joiner": "\U0001F469‍\U0001F4BB",  # woman + ZWJ + laptop
+    "variation-selector": "❤️",  # heart + VARIATION SELECTOR-16
+    "emoji-modifier": "\U0001F44D\U0001F3FD",  # thumbs up + skin tone
+}
+
+
 @pytest.mark.xfail(
     strict=True,
-    reason="known issue: NomadNet's strip_modifiers drops combining marks from the "
-    "whole page, so a pre-filled value loses them (docs/scenario-matrix.md)",
+    raises=AssertionError,
+    reason="known issue: NomadNet's strip_modifiers drops these characters from the "
+    "whole page before parsing, so a pre-filled line loses them; NFC cannot help "
+    "(docs/known-gaps.md 2.1)",
 )
-def test_prefilled_line_with_combining_mark_loses_it_known_issue(world):
+@pytest.mark.parametrize("text", STRIPPED.values(), ids=STRIPPED.keys())
+def test_prefilled_line_loses_characters_nomadnet_strips_known_issue(world, text):
     strip_modifiers = import_nomadnet().strip_modifiers
-
-    body = "first\ncafé au lait"
+    body = f"first\nsay {text} here"
     edit = edit_screen(world, "Hello World", body)
     page = strip_modifiers(world.follow(edit, "Edit", nth=2)) + "\n"
 
     world.follow(page, "Save")
 
     assert only_post(world).body == body
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="known issue: as for lines, a pre-filled title loses what strip_modifiers "
+    "drops (docs/known-gaps.md 2.1)",
+)
+@pytest.mark.parametrize("text", STRIPPED.values(), ids=STRIPPED.keys())
+def test_prefilled_title_loses_characters_nomadnet_strips_known_issue(world, text):
+    strip_modifiers = import_nomadnet().strip_modifiers
+    title = f"Say {text} here"
+    edit = strip_modifiers(edit_screen(world, title, "body")) + "\n"
+
+    world.follow(edit, "Save title")
+
+    assert only_post(world).title == title
 
 
 def test_edit_first_line(world):

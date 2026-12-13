@@ -1,5 +1,6 @@
 """Keeps the public `.mu` files in the page server's folder in step with the
-published posts. Touches only files it has recorded writing."""
+published posts. Touches only files it has recorded writing, in the folder
+it recorded writing them to."""
 
 from __future__ import annotations
 
@@ -8,12 +9,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from .errors import FileConflict
+from .core import is_listed, listing_changes_at
+from .errors import FileConflict, PublishFailed
 from .render import render_public_index, render_public_post
 from .store import Post, Store
 
 INDEX = "index.mu"
 FILE_MODE = 0o644  # readable by the page server, never executable
+FOLDER_MODE = 0o755  # the blog folder, readable by the page server
 
 
 def _file_name(slug: str) -> str:
@@ -21,6 +24,12 @@ def _file_name(slug: str) -> str:
 
 
 class Publisher:
+    """Writes into `out_dir`. The store records which files it wrote and in
+    which folder. When the configured folder differs from the recorded one
+    (`pages_dir` or `blog_dir` changed), nothing in the new folder is ours:
+    the first write takes the recorded files out of the old folder, forgets
+    them, and records the new folder."""
+
     def __init__(
         self,
         store: Store,
@@ -41,7 +50,12 @@ class Publisher:
         self._listing_delay = listing_delay
         self._blog_dir = blog_dir
         self._clock = clock
+        # What the index on disk lists, and when the listing next changes.
+        # `_checked_at` None means the index must be looked at on the next
+        # tick (never written, or the last write failed).
         self._listed_at_last_write: frozenset[int] | None = None
+        self._checked_at: float | None = None
+        self._next_change: float | None = None
 
     # --- Output ----------------------------------------------------------
 
@@ -53,6 +67,7 @@ class Publisher:
         cannot be written, the post's page is put back as it was."""
         if post.status != "published" or not post.slug:
             raise ValueError(f"post {post.id} is not published")
+        self._claim_folder()
         name = _file_name(post.slug)
         previous = self._read_own(name)
         self._write(name, render_public_post(post, self._cache_seconds, self._blog_dir))
@@ -65,6 +80,7 @@ class Publisher:
     def post_removed(self, slug: str) -> None:
         """Delete a post's page if it is ours, then rewrite the index. If the
         index cannot be written, the page is put back."""
+        self._claim_folder()
         name = _file_name(slug)
         previous = self._read_own(name)
         self._delete_own(name)
@@ -78,7 +94,11 @@ class Publisher:
 
     def rebuild(self) -> None:
         """Write every published post and the index, and delete recorded
-        files that no longer belong to a published post."""
+        files that no longer belong to a published post. If the folder
+        changed, first take rns-blog's files out of the old one. Refuses,
+        changing nothing, if a file rns-blog did not write is in the way."""
+        self.check_folder()
+        self._claim_folder()
         published = self._store.list_posts("published")
         for post in published:
             self._write(
@@ -91,37 +111,68 @@ class Publisher:
             self._delete_own(name)
 
     def tick(self) -> bool:
-        """Rewrite the index if a post's listing delay has run out since the
-        last write. Returns True if it wrote."""
-        if self._listed_ids() == self._listed_at_last_write:
+        """Rewrite the index if a post's listing changed since the last
+        write. Reads no posts until a change is due, or the clock moved
+        back. Returns True if it wrote."""
+        now = self._clock()
+        if not self._index_may_be_stale(now):
             return False
-        self._write_index()
+        listed, next_change = self._listing(now)
+        if frozenset(post.id for post in listed) == self._listed_at_last_write:
+            self._checked_at, self._next_change = now, next_change
+            return False
+        self._write_index_of(listed, now, next_change)
         return True
 
     def check_folder(self) -> None:
+        """Raise FileConflict if a file rns-blog did not write is where the
+        index or a published post's page must go. Changes nothing."""
         if not self._ours_or_free(INDEX):
             raise FileConflict(
                 f"{self._out / INDEX} exists and was not written by rns-blog; "
                 "move it or choose another blog_dir"
             )
+        for post in self._store.list_posts("published"):
+            name = _file_name(post.slug)
+            if not self._ours_or_free(name):
+                raise FileConflict(
+                    f"{self._out / name} exists and was not written by rns-blog; "
+                    f"it is where the published post {post.title!r} must go; "
+                    "move it or choose another blog_dir"
+                )
 
     # --- listing ---------------------------------------------------------
 
-    def _listed(self) -> list[Post]:
-        now = self._clock()
-        listed = [
-            post
-            for post in self._store.list_posts("published")
-            if post.first_published_at + self._listing_delay <= now
-        ]
-        listed.sort(key=lambda post: (post.first_published_at, post.id), reverse=True)
-        return listed
+    def _index_may_be_stale(self, now: float) -> bool:
+        if self._listed_at_last_write is None or self._checked_at is None:
+            return True
+        if now < self._checked_at:
+            return True  # the clock moved back
+        return self._next_change is not None and now >= self._next_change
 
-    def _listed_ids(self) -> frozenset[int]:
-        return frozenset(post.id for post in self._listed())
+    def _listing(self, now: float) -> tuple[list[Post], float | None]:
+        """The posts the index lists at `now`, newest first, and the next
+        time that set changes."""
+        delay = self._listing_delay
+        published = self._store.list_posts("published")
+        listed = [p for p in published if is_listed(p.first_published_at, now, delay)]
+        listed.sort(key=lambda post: (post.first_published_at, post.id), reverse=True)
+        changes = [
+            at
+            for p in published
+            if (at := listing_changes_at(p.first_published_at, now, delay)) is not None
+        ]
+        return listed, min(changes, default=None)
 
     def _write_index(self) -> None:
-        listed = self._listed()
+        now = self._clock()
+        listed, next_change = self._listing(now)
+        self._write_index_of(listed, now, next_change)
+
+    def _write_index_of(
+        self, listed: list[Post], now: float, next_change: float | None
+    ) -> None:
+        self._checked_at = None  # stays so if the write fails
         self._write(
             INDEX,
             render_public_index(
@@ -129,29 +180,83 @@ class Publisher:
             ),
         )
         self._listed_at_last_write = frozenset(post.id for post in listed)
+        self._checked_at, self._next_change = now, next_change
+
+    # --- the folder ------------------------------------------------------
+
+    def _folder_key(self) -> str:
+        """The output folder as recorded: absolute, links resolved, so the
+        same folder reached by another path is the same folder."""
+        return str(self._out.resolve())
+
+    def _folder_is_recorded(self) -> bool:
+        recorded = self._store.output_folder()
+        return recorded is None or recorded == self._folder_key()
+
+    def _claim_folder(self) -> None:
+        """Make the configured folder the recorded one. If another folder is
+        recorded, delete the recorded files from it (only those, and only if
+        it still exists) and forget them. A database with no folder recorded
+        (new, or from before folders were recorded) adopts this one and
+        keeps its records."""
+        key = self._folder_key()
+        recorded = self._store.output_folder()
+        if recorded == key:
+            return
+        if recorded is None:
+            self._store.set_output_folder(key)
+            return
+        old = Path(recorded)
+        for name in sorted(self._store.recorded_files()):
+            try:
+                os.unlink(old / name)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise PublishFailed(
+                    f"the blog folder moved from {old} to {self._out}, and "
+                    f"{old / name} could not be removed ({exc.strerror or exc}); "
+                    "remove it by hand, then start again"
+                ) from exc
+            self._store.forget_file(name)
+        self._store.move_output(key)
 
     # --- files -----------------------------------------------------------
 
+    def _recorded(self) -> set[str]:
+        """Files we wrote in the configured folder. If another folder is
+        recorded, none of the files here are ours."""
+        if not self._folder_is_recorded():
+            return set()
+        return self._store.recorded_files()
+
     def _ours_or_free(self, name: str) -> bool:
-        return not os.path.lexists(self._out / name) or name in self._store.recorded_files()
+        return not os.path.lexists(self._out / name) or name in self._recorded()
 
     def _read_own(self, name: str) -> bytes | None:
         """The current content of a file we wrote, or None."""
         path = self._out / name
-        if name not in self._store.recorded_files() or not os.path.lexists(path):
+        if name not in self._recorded() or not os.path.lexists(path):
             return None
         return path.read_bytes()
+
+    def _make_folder(self) -> None:
+        if self._out.is_dir():
+            return
+        self._out.mkdir(parents=True, exist_ok=True)
+        os.chmod(self._out, FOLDER_MODE)  # whatever the umask
 
     def _write(self, name: str, content: str | bytes) -> None:
         """Write `name` by way of a hidden temporary file and a rename, so
         the page server never sees half a file. Refuses to replace a file
         that is not ours."""
+        self._claim_folder()
         if not self._ours_or_free(name):
             raise FileConflict(
                 f"{self._out / name} exists and was not written by rns-blog"
             )
         data = content.encode("utf-8") if isinstance(content, str) else content
-        self._out.mkdir(parents=True, exist_ok=True)
+        self._make_folder()
         final = self._out / name
         tmp = self._out / f".{name}.tmp"
         was_recorded = name in self._store.recorded_files()
@@ -175,6 +280,7 @@ class Publisher:
             raise
 
     def _delete_own(self, name: str) -> None:
+        self._claim_folder()
         if name not in self._store.recorded_files():
             return
         try:

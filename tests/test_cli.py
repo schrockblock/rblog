@@ -154,6 +154,47 @@ def test_rebuild_regenerates_deleted_files(cfg, tmp_path, capsys):
     assert after == before
 
 
+@pytest.mark.parametrize("change", ["blog_dir", "pages_dir"])
+def test_rebuild_after_the_folder_changed(cfg, tmp_path, capsys, change):
+    """The config's folder changes after a post was published. A hand-made
+    index.mu in the new folder stops `rebuild`, which changes nothing. Once
+    it is moved away, `rebuild` takes the post out of the old folder and
+    writes it to the new one."""
+    init(capsys, cfg)
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    set_config(cfg, pages)
+    publish_a_post(cfg)
+    old = pages / "blog"
+    old_files = {p.name: p.read_bytes() for p in old.iterdir()}
+    if change == "blog_dir":
+        new_pages, new = pages, pages / "notes"
+        extra = 'blog_dir = "notes"\n'
+    else:
+        new_pages, new = tmp_path / "other-pages", tmp_path / "other-pages" / "blog"
+        extra = ""
+    new.mkdir(parents=True)
+    set_config(cfg, new_pages)
+    with open(cfg / "config.toml", "a", encoding="utf-8") as handle:
+        handle.write(extra)
+    (new / "index.mu").write_bytes(b"the node's own index\n")
+
+    code, out, err = run(capsys, "--config", str(cfg), "rebuild")
+
+    assert code == 1
+    assert err.startswith("rns-blog: ") and err.count("\n") == 1, err
+    assert str(new / "index.mu") in err
+    assert (new / "index.mu").read_bytes() == b"the node's own index\n"
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == old_files
+
+    (new / "index.mu").rename(tmp_path / "moved-index.mu")
+    code, out, err = run(capsys, "--config", str(cfg), "rebuild")
+
+    assert code == 0, err
+    assert sorted(p.name for p in new.iterdir()) == ["hello.mu", "index.mu"]
+    assert list(old.iterdir()) == []
+
+
 def test_rebuild_refuses_when_not_runnable(cfg, capsys):
     init(capsys, cfg)  # authors is empty
     code, out, err = run(capsys, "--config", str(cfg), "rebuild")

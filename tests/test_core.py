@@ -168,6 +168,32 @@ def test_create_draft_and_set_title_clean_the_title(blog):
     assert post.title == "a b"
 
 
+DECOMPOSED = "café"  # e + COMBINING ACUTE ACCENT
+COMPOSED = "café"
+
+# Every way text enters a post, given decomposed input. Each returns the
+# stored post and the part of it that holds the text.
+TEXT_INPUTS = {
+    "create-title": lambda b, p: b.create_draft(AUTHOR, DECOMPOSED, "x").title,
+    "create-body": lambda b, p: b.create_draft(AUTHOR, "T", DECOMPOSED).body,
+    "set-title": lambda b, p: b.set_title(AUTHOR, p.id, p.revision, DECOMPOSED).title,
+    "replace-body": lambda b, p: b.replace_body(AUTHOR, p.id, p.revision, DECOMPOSED).body,
+    "append": lambda b, p: b.append_body(AUTHOR, p.id, p.revision, DECOMPOSED).body,
+    "edit-line": lambda b, p: b.edit_line(AUTHOR, p.id, p.revision, 1, DECOMPOSED).body,
+    "insert-line": lambda b, p: b.insert_line(AUTHOR, p.id, p.revision, 0, DECOMPOSED).body,
+}
+
+
+@pytest.mark.parametrize("op", TEXT_INPUTS.values(), ids=TEXT_INPUTS.keys())
+def test_text_is_stored_in_nfc(blog, op):
+    post = blog.create_draft(AUTHOR, "T", "one")
+
+    stored = op(blog, post)
+
+    assert COMPOSED in stored
+    assert "́" not in stored
+
+
 def test_normalise_author_accepts_brackets_and_uppercase():
     assert normalise_author("<" + "AB" * 16 + ">") == "ab" * 16
     assert normalise_author(" AB:" * 16) == "ab" * 16

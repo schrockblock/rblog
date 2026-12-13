@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Iterable
 from typing import Protocol
 
@@ -42,8 +43,37 @@ def normalise_author(text: str) -> str:
     return cleaned
 
 
+def is_listed(first_published_at: float, now: float, listing_delay: float) -> bool:
+    """Whether a published post belongs on the public index at `now`.
+
+    A post is withheld only while `0 <= now - first_published_at <
+    listing_delay`, so the index never links to a page the page server has
+    not picked up yet. A clock behind the publish time (a device with no
+    real-time clock, restarted with an older time) lists the post: its page
+    was written long ago, and withholding it would empty the index."""
+    return not 0 <= now - first_published_at < listing_delay
+
+
+def listing_changes_at(
+    first_published_at: float, now: float, listing_delay: float
+) -> float | None:
+    """The next time after `now` at which `is_listed` changes for this post,
+    or None if it never will while the clock runs forward."""
+    if now < first_published_at:
+        return first_published_at
+    if now < first_published_at + listing_delay:
+        return first_published_at + listing_delay
+    return None
+
+
 def _normalise_text(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    """Line breaks as `\\n`, and Unicode in NFC: a letter typed as a base
+    letter plus combining marks is stored composed where a composed form
+    exists. The NomadNet browser drops combining marks from a page before
+    showing it, so a composed letter survives being pre-filled into a field
+    and a decomposed one does not."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return unicodedata.normalize("NFC", text)
 
 
 def clean_title(text: str) -> str:

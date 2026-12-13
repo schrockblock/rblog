@@ -31,3 +31,7 @@ class PublishFailed(BlogError):
 
 class ConfigError(BlogError):
     """The configuration is wrong."""
+
+
+class DatabaseError(BlogError):
+    """The database cannot be used by this version of rns-blog."""
