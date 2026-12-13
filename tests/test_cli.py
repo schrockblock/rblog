@@ -1,0 +1,214 @@
+"""The `rns-blog` command, driven through main() the way the shell does."""
+
+from __future__ import annotations
+
+import re
+import stat
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from rns_blog.cli import main
+from rns_blog.config import build_publisher, load_config, write_default_config
+from rns_blog.core import Blog
+from rns_blog.store import Store
+
+AUTHOR = "a" * 32
+
+
+@pytest.fixture
+def cfg(tmp_path) -> Path:
+    return tmp_path / "cfg"
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch) -> Path:
+    """No test may touch the real home directory."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    return home
+
+
+def run(capsys, *argv: str) -> tuple[int, str, str]:
+    code = main(list(argv))
+    out, err = capsys.readouterr()
+    return code, out, err
+
+
+def init(capsys, cfg: Path) -> str:
+    code, out, _ = run(capsys, "--config", str(cfg), "init")
+    assert code == 0
+    return out
+
+
+def address_of(capsys, cfg: Path) -> str:
+    code, out, _ = run(capsys, "--config", str(cfg), "address")
+    assert code == 0
+    return out.strip()
+
+
+def set_config(cfg: Path, pages: Path) -> None:
+    (cfg / "config.toml").write_text(
+        f'authors = ["{AUTHOR}"]\npages_dir = "{pages}"\n', encoding="utf-8"
+    )
+
+
+def publish_a_post(cfg: Path) -> None:
+    config = load_config(cfg)
+    store = Store(config.db_path)
+    try:
+        blog = Blog(store, config.authors, output=build_publisher(config, store))
+        draft = blog.create_draft(AUTHOR, "Hello", "first line")
+        blog.publish(AUTHOR, draft.id, draft.revision)
+    finally:
+        store.close()
+
+
+# --- init and address --------------------------------------------------------
+
+
+def test_init_creates_files_and_prints_address(cfg, capsys):
+    out = init(capsys, cfg)
+    assert (cfg / "config.toml").is_file()
+    assert (cfg / "identity").is_file()
+    assert (cfg / "blog.db").is_file()
+    printed = re.findall(r"\b[0-9a-f]{32}\b", out)
+    assert len(printed) == 1
+    assert printed[0] == address_of(capsys, cfg)
+    assert re.fullmatch(r"[0-9a-f]{32}", address_of(capsys, cfg))
+    assert "authors" in out  # next steps
+    assert str(cfg / "config.toml") in out
+
+
+def test_address_is_the_nomadnet_node_hash_of_the_identity(cfg, capsys):
+    import RNS
+
+    init(capsys, cfg)
+    identity = RNS.Identity.from_file(str(cfg / "identity"))
+    expected = RNS.Destination.hash(identity, "nomadnetwork", "node").hex()
+    assert address_of(capsys, cfg) == expected
+    assert expected != identity.hash.hex()
+
+
+def test_init_twice_keeps_identity_and_config(cfg, capsys):
+    first = init(capsys, cfg)
+    identity = (cfg / "identity").read_bytes()
+    (cfg / "config.toml").write_text('title = "edited"\n', encoding="utf-8")
+    second = init(capsys, cfg)
+    assert (cfg / "identity").read_bytes() == identity
+    assert (cfg / "config.toml").read_text(encoding="utf-8") == 'title = "edited"\n'
+    assert re.findall(r"\b[0-9a-f]{32}\b", first) == re.findall(r"\b[0-9a-f]{32}\b", second)
+
+
+def test_init_makes_the_identity_private(cfg, capsys):
+    init(capsys, cfg)
+    assert stat.S_IMODE((cfg / "identity").stat().st_mode) == 0o600
+    assert stat.S_IMODE(cfg.stat().st_mode) == 0o700
+
+
+def test_init_uses_dot_rns_blog_in_home_by_default(home, capsys):
+    code, out, _ = run(capsys, "init")
+    assert code == 0
+    assert (home / ".rns-blog" / "identity").is_file()
+    assert (home / ".rns-blog" / "config.toml").is_file()
+    assert str(home / ".rns-blog") in out
+    assert not (home / ".reticulum").exists()
+
+
+def test_init_does_not_start_reticulum(cfg, capsys, home):
+    init(capsys, cfg)
+    assert not (home / ".reticulum").exists()
+
+
+def test_address_without_init_is_an_error(cfg, capsys):
+    write_default_config(cfg)
+    code, out, err = run(capsys, "--config", str(cfg), "address")
+    assert code == 1
+    assert out == ""
+    assert err.startswith("rns-blog: ")
+    assert "identity" in err
+
+
+# --- rebuild -----------------------------------------------------------------
+
+
+def test_rebuild_regenerates_deleted_files(cfg, tmp_path, capsys):
+    init(capsys, cfg)
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    set_config(cfg, pages)
+    publish_a_post(cfg)
+    files = sorted(p.name for p in (pages / "blog").iterdir())
+    assert files == ["hello.mu", "index.mu"]
+    before = {p.name: p.read_text(encoding="utf-8") for p in (pages / "blog").iterdir()}
+    for p in (pages / "blog").iterdir():
+        p.unlink()
+    code, out, err = run(capsys, "--config", str(cfg), "rebuild")
+    assert code == 0, err
+    assert "1 post" in out
+    after = {p.name: p.read_text(encoding="utf-8") for p in (pages / "blog").iterdir()}
+    assert after == before
+
+
+def test_rebuild_refuses_when_not_runnable(cfg, capsys):
+    init(capsys, cfg)  # authors is empty
+    code, out, err = run(capsys, "--config", str(cfg), "rebuild")
+    assert code == 1
+    assert "authors" in err
+
+
+# --- errors and help ---------------------------------------------------------
+
+
+def test_errors_exit_1_without_traceback(cfg, capsys):
+    code, out, err = run(capsys, "--config", str(cfg), "rebuild")
+    assert code == 1
+    assert out == ""
+    assert err.startswith("rns-blog: ")
+    assert "config.toml" in err
+    assert "Traceback" not in err
+    assert err.count("\n") == 1
+
+
+def test_no_subcommand_prints_help_and_returns_2(capsys):
+    code, out, err = run(capsys)
+    assert code == 2
+    assert "init" in out and "rebuild" in out and "address" in out and "run" in out
+
+
+# --- run ---------------------------------------------------------------------
+
+
+def test_run_calls_the_daemon_with_config_and_rnsconfig(cfg, tmp_path, capsys, monkeypatch):
+    init(capsys, cfg)
+    pages = tmp_path / "pages"
+    pages.mkdir()
+    set_config(cfg, pages)
+    calls = []
+
+    def fake_run(config, rnsconfig=None):
+        calls.append((config, rnsconfig))
+        return 0
+
+    monkeypatch.setitem(sys.modules, "rns_blog.daemon", types.SimpleNamespace(run=fake_run))
+    code, _, err = run(capsys, "--config", str(cfg), "run", "--rnsconfig", str(tmp_path / "rns"))
+    assert code == 0, err
+    assert len(calls) == 1
+    config, rnsconfig = calls[0]
+    assert config.authors == (AUTHOR,)
+    assert rnsconfig == str(tmp_path / "rns")
+
+
+def test_run_refuses_an_unrunnable_config(cfg, capsys, monkeypatch):
+    init(capsys, cfg)  # authors is empty
+    calls = []
+    monkeypatch.setitem(
+        sys.modules, "rns_blog.daemon", types.SimpleNamespace(run=lambda *a, **k: calls.append(a))
+    )
+    code, _, err = run(capsys, "--config", str(cfg), "run")
+    assert code == 1
+    assert "authors" in err
+    assert calls == []
