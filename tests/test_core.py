@@ -15,15 +15,18 @@ from rns_blog.store import Store
 
 class RecordingOutput:
     """Records every call. Slugs in `blocked` cannot be written; when
-    `fail_with` is set, post_changed raises it."""
+    `fail_with` is set, post_changed raises it; when `fail_remove_with` is
+    set, post_removed raises it. `block_all` makes every slug unwritable."""
 
     def __init__(self):
         self.calls = []
         self.blocked = set()
+        self.block_all = False
         self.fail_with = None
+        self.fail_remove_with = None
 
     def can_write(self, slug):
-        return slug not in self.blocked
+        return not self.block_all and slug not in self.blocked
 
     def post_changed(self, post):
         self.calls.append(("changed", post))
@@ -32,6 +35,8 @@ class RecordingOutput:
 
     def post_removed(self, slug):
         self.calls.append(("removed", slug))
+        if self.fail_remove_with is not None:
+            raise self.fail_remove_with
 
 
 @pytest.fixture
@@ -363,7 +368,50 @@ def test_failed_write_of_edit_leaves_post_unchanged(blog, store, output):
     assert store.get_post(post.id) == post
 
 
+def test_failed_removal_on_unpublish_leaves_post_published(blog, store, output):
+    post = published_post(blog)
+    output.fail_remove_with = OSError("read-only folder")
+    with pytest.raises(PublishFailed, match="read-only folder"):
+        blog.unpublish(AUTHOR, post.id, post.revision)
+    assert store.get_post(post.id) == post
+
+
+def test_failed_removal_on_delete_keeps_the_post(blog, store, output):
+    post = published_post(blog)
+    output.fail_remove_with = OSError("read-only folder")
+    with pytest.raises(PublishFailed, match="read-only folder"):
+        blog.delete(AUTHOR, post.id, post.revision)
+    assert store.get_post(post.id) == post
+
+
+def test_published_post_cannot_lose_its_title(blog, store, output):
+    post = published_post(blog)
+    output.calls.clear()
+    with pytest.raises(Invalid):
+        blog.set_title(AUTHOR, post.id, post.revision, " `\r\n` ")
+    assert store.get_post(post.id) == post
+    assert output.calls == []
+
+
+def test_draft_may_have_an_empty_title(blog, draft):
+    assert blog.set_title(AUTHOR, draft.id, draft.revision, "``").title == ""
+
+
 # --- slugs ---------------------------------------------------------------
+
+
+def test_slug_search_gives_up_after_suffix_50(blog, store, output):
+    post = blog.create_draft(AUTHOR, "Hello World", "body")
+    output.block_all = True
+    with pytest.raises(FileConflict, match="hello-world-50"):
+        blog.publish(AUTHOR, post.id, post.revision)
+    assert store.get_post(post.id) == post
+    assert output.calls == []
+
+
+def test_slug_suffix_50_is_still_tried(blog, output):
+    output.blocked.update({"hello-world"} | {f"hello-world-{n}" for n in range(2, 50)})
+    assert published_post(blog).slug == "hello-world-50"
 
 
 def test_same_title_twice_gets_a_suffix(blog):

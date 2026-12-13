@@ -20,6 +20,7 @@ from .errors import (
 from .store import Post, Store
 
 SLUG_MAX = 60
+SLUG_SUFFIX_MAX = 50  # give up after "<slug>-50"
 STATUSES = ("draft", "published")
 
 
@@ -135,7 +136,10 @@ class Blog:
 
     def set_title(self, who, post_id: int, revision: int, title: str) -> Post:
         post = self._current(who, post_id, revision)
-        return self._update(post, title=clean_title(title))
+        cleaned = clean_title(title)
+        if not cleaned and post.status == "published":
+            raise Invalid("a published post must keep a title")
+        return self._update(post, title=cleaned)
 
     def replace_body(self, who, post_id: int, revision: int, body: str) -> Post:
         post = self._current(who, post_id, revision)
@@ -184,6 +188,11 @@ class Blog:
         slug, n = base, 1
         while self._store.slug_in_use(slug) or not self._can_write(slug):
             n += 1
+            if n > SLUG_SUFFIX_MAX:
+                raise FileConflict(
+                    f"no free address: '{base}' to '{base}-{SLUG_SUFFIX_MAX}' "
+                    "are all taken or blocked by files this blog did not write"
+                )
             slug = f"{base}-{n}"
         return slug
 
@@ -217,15 +226,25 @@ class Blog:
         if post.status != "published":
             raise Invalid("the post is not published")
         after = self._update(post, status="draft")
-        if self._output is not None:
-            self._output.post_removed(post.slug)
+        self._remove_page(post)
         return after
 
     def delete(self, who, post_id: int, revision: int) -> None:
         post = self._current(who, post_id, revision)
         self._store.delete_post(post.id)
-        if post.status == "published" and self._output is not None:
-            self._output.post_removed(post.slug)
+        if post.status == "published":
+            self._remove_page(post)
+
+    def _remove_page(self, before: Post) -> None:
+        """Take a post's page down. If that fails, put the row back as it
+        was, so the store keeps agreeing with the pages folder."""
+        if self._output is None:
+            return
+        try:
+            self._output.post_removed(before.slug)
+        except Exception as exc:
+            self._store.restore_post(before)
+            raise PublishFailed(str(exc)) from exc
 
     # --- reading ---------------------------------------------------------
 
