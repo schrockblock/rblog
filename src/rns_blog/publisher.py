@@ -90,6 +90,13 @@ class Publisher:
             self._put_back(name, previous, exc)
             raise
 
+    def listed_in(self, post: Post) -> float:
+        """Seconds until a published post joins the index, 0 if it is on it."""
+        now = self._clock()
+        if is_listed(post.first_published_at, now, self._listing_delay):
+            return 0
+        return post.first_published_at + self._listing_delay - now
+
     # --- maintenance -----------------------------------------------------
 
     def rebuild(self) -> None:
@@ -117,11 +124,11 @@ class Publisher:
         now = self._clock()
         if not self._index_may_be_stale(now):
             return False
-        listed, next_change = self._listing(now)
+        listed, waiting, next_change = self._listing(now)
         if frozenset(post.id for post in listed) == self._listed_at_last_write:
             self._checked_at, self._next_change = now, next_change
             return False
-        self._write_index_of(listed, now, next_change)
+        self._write_index_of(listed, waiting, now, next_change)
         return True
 
     def check_folder(self) -> None:
@@ -150,9 +157,10 @@ class Publisher:
             return True  # the clock moved back
         return self._next_change is not None and now >= self._next_change
 
-    def _listing(self, now: float) -> tuple[list[Post], float | None]:
-        """The posts the index lists at `now`, newest first, and the next
-        time that set changes."""
+    def _listing(self, now: float) -> tuple[list[Post], bool, float | None]:
+        """The posts the index lists at `now`, newest first; whether another
+        published post is waiting to join them; and the next time that set
+        changes."""
         delay = self._listing_delay
         published = self._store.list_posts("published")
         listed = [p for p in published if is_listed(p.first_published_at, now, delay)]
@@ -162,21 +170,23 @@ class Publisher:
             for p in published
             if (at := listing_changes_at(p.first_published_at, now, delay)) is not None
         ]
-        return listed, min(changes, default=None)
+        return listed, len(listed) < len(published), min(changes, default=None)
 
     def _write_index(self) -> None:
         now = self._clock()
-        listed, next_change = self._listing(now)
-        self._write_index_of(listed, now, next_change)
+        listed, waiting, next_change = self._listing(now)
+        self._write_index_of(listed, waiting, now, next_change)
 
     def _write_index_of(
-        self, listed: list[Post], now: float, next_change: float | None
+        self, listed: list[Post], waiting: bool, now: float, next_change: float | None
     ) -> None:
         self._checked_at = None  # stays so if the write fails
+        # A copy cached while a post waits would hide it after it is listed.
+        cache_seconds = 0 if waiting else self._cache_seconds
         self._write(
             INDEX,
             render_public_index(
-                self._title, self._home_link, self._cache_seconds, listed, self._blog_dir
+                self._title, self._home_link, cache_seconds, listed, self._blog_dir
             ),
         )
         self._listed_at_last_write = frozenset(post.id for post in listed)

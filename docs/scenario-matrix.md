@@ -192,7 +192,11 @@ with the edit screen. `[op]` below is the parametrisation id: `title`,
 | after the threshold | `P::test_tick_returns_false_when_nothing_crossed` (index written once past it, not again) |
 | restart, before the threshold | `P::test_listing_delay_survives_restart` (first half) |
 | restart, at or after the threshold | `P::test_listing_delay_survives_restart` (second half) |
-| republish of a previously listed post | `P::test_republish_is_listed_without_delay` |
+| republish of a previously listed post | `P::test_republish_is_listed_without_delay`; the screen mentions no wait `S::test_republish_of_a_listed_post_gives_no_wait` |
+| the screen after a first publish, and after a republish inside the delay | says how many seconds are left: `S::test_publish_says_when_the_post_joins_the_home_page`, `S::test_republish_inside_the_delay_says_the_time_that_is_left` |
+| the index's cache header before, at 0 s, at delay - 1 s and at the delay | `300`, `0`, `0`, `300`: `P::test_index_is_not_cached_while_a_post_waits`; at every clock point below, `0` exactly when a post is withheld |
+| the waiting post is unpublished | the index may be cached again: `P::test_index_is_cached_again_when_the_waiting_post_is_unpublished` |
+| a copy of the index cached before publishing | none: nothing on the node can recall it; it lasts up to `cache_seconds` |
 | publishing through a screen does not list at once | `S::test_publish_from_post_view_writes_file` |
 | the daemon's timer rewrites the index when a delay runs out | `tests/test_daemon.py::test_new_post_reaches_index_after_listing_delay` (a real daemon with `listing_delay = 2`, real seconds) |
 | guard: a tick reads no posts until a listing change is due | `P::test_tick_reads_no_posts_until_a_listing_is_due` (three posts, 90 one-second ticks, exactly three reads) |

@@ -348,6 +348,41 @@ def test_publish_from_post_view_writes_file(world):
     ]
 
 
+def waiting_notice(seconds):
+    return (
+        f"Published. It joins the blog's home page in about {seconds} seconds. "
+        "If it is missing after that, reload the page."
+    )
+
+
+def test_publish_says_when_the_post_joins_the_home_page(world):
+    page = publish(world)
+
+    assert waiting_notice(LISTING_DELAY) in top(page)
+
+
+def test_republish_inside_the_delay_says_the_time_that_is_left(world):
+    page = publish(world)
+    world.clock.advance(29.5)
+    page = world.follow(page, "Unpublish")
+
+    page = world.follow(page, "Publish")
+
+    assert waiting_notice(61) in top(page)  # 60.5 s left, rounded up
+
+
+def test_republish_of_a_listed_post_gives_no_wait(world):
+    page = publish(world)
+    world.clock.advance(LISTING_DELAY)
+    world.publisher.tick()
+    page = world.follow(page, "Unpublish")
+
+    page = world.follow(page, "Publish")
+
+    assert top(page) == "`!Published.``"
+    assert "hello-world.mu" in world.files()["blog/index.mu"]
+
+
 def test_publish_from_dashboard_shows_post_view(world):
     world.blog.create_draft(AUTHOR, "Hello World", "words")
     dashboard = world.get(INDEX, c=0)

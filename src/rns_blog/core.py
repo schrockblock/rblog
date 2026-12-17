@@ -29,6 +29,7 @@ class Output(Protocol):
     def can_write(self, slug: str) -> bool: ...
     def post_changed(self, post: Post) -> None: ...  # may raise
     def post_removed(self, slug: str) -> None: ...
+    def listed_in(self, post: Post) -> float: ...
 
 
 _HEX32 = re.compile(r"[0-9a-f]{32}")
@@ -309,6 +310,11 @@ class Blog:
         post = self._current(who, post_id, revision)
         self._check_insert(split_lines(post.body), after_line)
         return post
+
+    def listed_in(self, post: Post) -> float:
+        """Seconds until a published post joins the public index; 0 if it is
+        there already."""
+        return self._output.listed_in(post) if self._output is not None else 0
 
     def list_posts(self, who, status: str) -> list[Post]:
         self._require_author(who)

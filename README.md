@@ -203,7 +203,9 @@ The dashboard lists your drafts, then your published posts.
 **New post** takes a title and a body, and saves a draft. **View** shows the
 draft as readers will see it. **Publish** writes the page, and the post appears
 in the public list 90 seconds later, once NomadNet has had time to find the
-file. **Unpublish** takes the page down and turns the post back into a draft.
+file. Clients do not cache the list while a post is waiting to join it, but one
+that saved the list before you published may need a reload. **Unpublish** takes
+the page down and turns the post back into a draft.
 
 Editing works line by line. Each line has Edit, Delete and "Insert after"
 links, and you can also append lines or replace the whole body. Long text wraps

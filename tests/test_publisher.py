@@ -61,6 +61,10 @@ def index(env):
     return read(env, "index.mu")
 
 
+def cache_header(env):
+    return index(env).split("\n")[0]
+
+
 def post_link(title, slug):
     return f"`[{title}`:/page/blog/{slug}.mu]"
 
@@ -178,6 +182,37 @@ def test_new_post_on_index_at_delay(env):
     assert post_link("Hello World", "hello-world") in index(env)
 
 
+def test_index_is_not_cached_while_a_post_waits(env):
+    """Otherwise a visitor who looks during the delay keeps a list without
+    the post for `cache_seconds` after it is listed."""
+    publish(env, "Old", "x")
+    env.clock.advance(DELAY)
+    env.publisher.tick()
+    assert cache_header(env) == "#!c=300"
+
+    publish(env, "New", "x")
+    assert cache_header(env) == "#!c=0"
+    assert post_link("Old", "old") in index(env)
+
+    env.clock.advance(DELAY - 1)
+    env.publisher.tick()
+    assert cache_header(env) == "#!c=0"
+
+    env.clock.advance(1)
+    env.publisher.tick()
+    assert cache_header(env) == "#!c=300"
+    assert post_link("New", "new") in index(env)
+
+
+def test_index_is_cached_again_when_the_waiting_post_is_unpublished(env):
+    post = publish(env)
+    assert cache_header(env) == "#!c=0"
+
+    env.blog.unpublish(AUTHOR, post.id, post.revision)
+
+    assert cache_header(env) == "#!c=300"
+
+
 def test_tick_returns_false_when_nothing_crossed(env):
     publish(env)
     env.clock.advance(10)
@@ -227,6 +262,7 @@ def test_listing_after_restart_with_clock_at(env, offset, listed):
     make_publisher(env.store, env.out, env.clock).rebuild()
 
     assert (post_link("Hello World", "hello-world") in index(env)) is listed
+    assert cache_header(env) == ("#!c=300" if listed else "#!c=0")
 
 
 @pytest.mark.parametrize("offset, listed", [(o, l) for _, o, l in CLOCK_POINTS],
@@ -240,6 +276,7 @@ def test_listing_when_clock_steps_while_running(env, offset, listed):
     env.publisher.tick()
 
     assert (post_link("Hello World", "hello-world") in index(env)) is listed
+    assert cache_header(env) == ("#!c=300" if listed else "#!c=0")
 
 
 def test_listed_post_stays_listed_when_clock_steps_back_while_running(env):
@@ -368,6 +405,8 @@ def test_home_link_omitted_when_empty(env):
 
 def test_pages_start_with_cache_header(env):
     publish(env, "Hello World", "#!c=0\nbody")
+    env.clock.advance(DELAY)
+    env.publisher.tick()
 
     for name in ("hello-world.mu", "index.mu"):
         assert read(env, name).startswith("#!c=300\n"), name

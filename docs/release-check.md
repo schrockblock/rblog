@@ -64,7 +64,7 @@ You need:
 
 | # | Action | Expected |
 |---|---|---|
-| 3.1 | Publish the draft. Start a stopwatch. | The post view says "Published." The file `<pages>/blog/<slug>.mu` exists with mode 0644. No `index.mu` entry for it yet. |
+| 3.1 | Publish the draft. Start a stopwatch. | The post view says "Published." and that it joins the home page in about 90 seconds. The file `<pages>/blog/<slug>.mu` exists with mode 0644. No `index.mu` entry for it yet. |
 | 3.2 | From the client, on the node's own address, open `/page/blog/<slug>.mu`, retrying every 10 seconds. | Within about 70 seconds it loads. Note the time. |
 | 3.3 | At `listing_delay` (90 seconds) after publishing, reload `/page/blog/index.mu` from the client. | The post is listed, with the date and title as a link. Opening the link works. |
 | 3.4 | Open `/page/blog/index.mu` before 90 seconds on a second post. | The new post is not yet listed. The list never links to a page that does not load. |

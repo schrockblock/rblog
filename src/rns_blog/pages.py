@@ -9,6 +9,7 @@ client serves an author link from its cache. Fields: `title`, `body`, `text`.
 from __future__ import annotations
 
 import itertools
+import math
 import re
 
 from . import render
@@ -95,6 +96,16 @@ def _sentence(message: str) -> str:
     return message if message[-1] in ".!?" else message + "."
 
 
+def _published(listed_in: float) -> str:
+    """What to say after publishing a post that is listed in that many seconds."""
+    if listed_in <= 0:
+        return "Published."
+    return (
+        f"Published. It joins the blog's home page in about {math.ceil(listed_in)} "
+        "seconds. If it is missing after that, reload the page."
+    )
+
+
 def _line_rows(line: str) -> int:
     """Rows for the box that edits `line`: what it needs on a phone and one
     to spare. A client scrolls or grows the box when that is not enough."""
@@ -156,7 +167,7 @@ class AuthorPages:
             revision = _int(v, "r", "revision")
             if action == "publish":
                 post = self._blog.publish(who, post_id, revision)
-                return self._post_view(post, "Published.")
+                return self._post_view(post, _published(self._blog.listed_in(post)))
             post = self._blog.unpublish(who, post_id, revision)
             return self._post_view(post, "Unpublished. Its public page has been removed.")
         if path == "/page/delete.mu":
