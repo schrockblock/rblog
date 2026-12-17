@@ -70,9 +70,10 @@ They do not model:
   author address on the router above, as reported by its user; versions that
   do not identify get the "not recognised" page. `release-check.md` was not
   worked through in it. When its source was read, before it could identify,
-  it ignored the `#!c=` cache header; that was not checked again. Whether
-  Return inserts a line break in its multi-row field, and whether a long
-  value scrolls or is clipped, were not determined.
+  it ignored the `#!c=` cache header; that was not checked again. In a
+  simulator, its multi-row line box wraps a pre-filled paragraph, and Return
+  adds a line break that saves as a new line of the post. A line too long for
+  the box's 12 rows was not tried; its source says the box scrolls.
   `retica-browser-requirements.md` lists what the app needs, as of that
   reading.
 - **The Markdown tools.** The converter and the import step have unit tests.

@@ -206,9 +206,13 @@ in the public list 90 seconds later, once NomadNet has had time to find the
 file. **Unpublish** takes the page down and turns the post back into a draft.
 
 Editing works line by line. Each line has Edit, Delete and "Insert after"
-links, and you can also append lines or replace the whole body. Saving a change
-to a published post changes the public page at once. A reader's client can keep
-showing its cached copy for up to 5 minutes.
+links, and you can also append lines or replace the whole body. Long text wraps
+in the edit box but is still one line of the post. Pressing Return starts a new
+line, which you then edit separately: a NomadNet page cannot fill in a box with
+several lines, so the blog cannot offer a whole post for editing.
+
+Saving a change to a published post changes the public page at once. A reader's
+client can keep showing its cached copy for up to 5 minutes.
 
 The post's address comes from its title when you first publish it, and stays the
 same if you rename the post.

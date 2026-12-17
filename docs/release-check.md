@@ -50,7 +50,7 @@ You need:
 |---|---|---|
 | 2.1 | New post. Type a title. In the body field press Enter between lines to type three lines. Save draft. | The edit screen opens. The body is listed as Line 1, Line 2, Line 3, one per line. Nothing is in the node's `blog` folder (no post file, no index entry). |
 | 2.2 | Open the post's page address from a second client or a browser that is not the author's. | No page. A draft is never served. |
-| 2.3 | Edit line 2. | A field pre-filled with line 2. Change it, Save. The edit screen shows the new line. |
+| 2.3 | Edit line 2. | A field at least 3 rows high, pre-filled with line 2, under a note on wrapping and Return. Text longer than a row wraps. Change it, Save. The edit screen shows the new line. |
 | 2.4 | Edit a line containing a backtick or a `\|`. | The field is pre-filled with it exactly. Save without change; the line is unchanged. |
 | 2.5 | Edit a line containing `>`. | The line is shown as text above an empty field, with the message that it contains `>` and must be retyped. Type a replacement, Save; it replaces the line. |
 | 2.6 | Edit the title so it contains `>`. | The title is shown above an empty field, with the retype message. |

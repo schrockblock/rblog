@@ -31,6 +31,11 @@ DELETE = "/page/delete.mu"
 
 LINE_RETYPE = "This line contains > and cannot be pre-filled. Retype it below."
 TITLE_RETYPE = "This title contains > and cannot be pre-filled. Retype it below."
+LINE_NOTE = [
+    "Long text wraps in this box but is still one line of the post.",
+    "Pressing Return starts a new line, and you then edit each line on its own.",
+    "This is because a NomadNet page cannot fill in a box with several lines.",
+]
 NOTHING_CHANGED = "Nothing was changed; this is how the post is now."
 
 # Task 5's actions, Task 6's, and one nobody uses.
@@ -630,7 +635,7 @@ def assert_line_is_prefilled(world, body, nth, line):
 
     page = world.follow(edit, "Edit", nth=nth)
 
-    assert field_list(page) == [("text", 60, 1, line)]
+    assert field_list(page) == [("text", 60, 3, line)]
     assert LINE_RETYPE not in page
     assert literal_blocks(page) == []
     assert f"Line {nth} of Hello World" in page
@@ -666,12 +671,49 @@ def test_line_with_gt_is_not_prefilled(world):
     assert only_post(world).body == "first\n>A new heading\nlast"
 
 
+# The box has a spare row beyond what the line needs at 36 characters a row,
+# which is about what a phone shows, and stays between 3 and 12 rows.
+BOX_ROWS = [(1, 3), (72, 3), (73, 4), (360, 11), (361, 12), (396, 12), (397, 12), (5000, 12)]
+
+
+@pytest.mark.parametrize(("length", "rows"), BOX_ROWS)
+def test_line_box_grows_with_the_line(world, length, rows):
+    line = "x" * length
+    edit = edit_screen(world, "Hello World", f"first\n{line}")
+
+    page = world.follow(edit, "Edit", nth=2)
+
+    assert field_list(page) == [("text", 60, rows, line)]
+
+
+def test_retype_box_grows_with_the_line_being_retyped(world):
+    edit = edit_screen(world, "Hello World", "first\n>" + "x" * 72)
+
+    page = world.follow(edit, "Edit", nth=2)
+
+    assert field_list(page) == [("text", 60, 4, "")]
+
+
+@pytest.mark.parametrize(
+    ("label", "nth"),
+    [("Edit", 1), ("Edit", 2), ("Insert at top", 1), ("Insert after", 1)],
+    ids=["prefilled", "retype", "insert-at-top", "insert-after"],
+)
+def test_line_box_explains_wrapping_and_return_above_the_box(world, label, nth):
+    edit = edit_screen(world, "Hello World", "plain words\n>A heading")
+
+    lines = world.follow(edit, label, nth=nth).split("\n")
+
+    box = next(i for i, line in enumerate(lines) if line.startswith("`<"))
+    assert lines[box - len(LINE_NOTE) : box] == LINE_NOTE
+
+
 def test_prefilled_line_saved_unchanged_is_byte_identical(world, nomadnet_parser):
     line = "Some `!bold`! | `[a link`:/page/x.mu`k=v|j=2] \\ `*it`*\tand `Ff00red`f end "
     body = f"first\n{line}\nlast"
     edit = edit_screen(world, "Hello World", body)
     page = world.follow(edit, "Edit", nth=2)
-    assert field_list(page) == [("text", 60, 1, line)]
+    assert field_list(page) == [("text", 60, 4, line)]
     # The real NomadNet parser pre-fills the same value.
     assert nomadnet_parser(page, {})[1] == [("text", line)]
 
@@ -806,7 +848,7 @@ def test_blank_save_keeps_line_as_blank(world):
 def test_insert_at_top(world):
     edit = edit_screen(world, body="one\ntwo\nthree")
     line_screen = world.follow(edit, "Insert at top")
-    assert field_list(line_screen) == [("text", 60, 3, "")]
+    assert field_list(line_screen) == [("text", 60, 6, "")]
 
     page = world.follow(line_screen, "Save", fields={"text": "zero"})
 
@@ -827,7 +869,7 @@ def test_line_screen_in_insert_mode_has_an_empty_field(world):
     edit = edit_screen(world, body="one\ntwo\nthree")
     line_screen = world.follow(edit, "Insert after", nth=2)
 
-    assert field_list(line_screen) == [("text", 60, 3, "")]
+    assert field_list(line_screen) == [("text", 60, 6, "")]
     assert LINE_RETYPE not in line_screen
     page = world.follow(line_screen, "Save", fields={"text": "a\nb"})
     assert "Inserted after line 2." in top(page)

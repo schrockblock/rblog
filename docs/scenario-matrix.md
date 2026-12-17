@@ -263,6 +263,8 @@ parameter `[blog_dir]` / `[pages_dir]`.
 | line with `\|` | pre-filled | `P::test_prefillable`; `S::test_line_with_pipe_is_prefilled` |
 | line with `>` | not pre-filled: shown in a literal block above an empty field | `P::test_prefillable`; `S::test_line_with_gt_is_not_prefilled` |
 | empty line | pre-filled (empty field) | `S::test_blank_line_is_prefilled_empty` |
+| line of 1, 72, 73, 360, 361, 396, 397 and 5000 characters | box of 3, 3, 4, 11, 12, 12, 12 and 12 rows | `S::test_line_box_grows_with_the_line[...]`; a line being retyped `S::test_retype_box_grows_with_the_line_being_retyped` |
+| every line box (pre-filled, retype, both inserts) | the note on wrapping and Return is directly above it | `S::test_line_box_explains_wrapping_and_return_above_the_box[...]` |
 | plain title | pre-filled | `S::test_title_field_is_prefilled_and_saves` |
 | title with `>` | not pre-filled: shown as text above an empty field | `S::test_title_with_gt_is_not_prefilled` |
 | pre-filled value with backticks, `\|` and a link, saved unchanged | stored body byte-identical; the real NomadNet parser pre-fills the same value | `S::test_prefilled_line_saved_unchanged_is_byte_identical` |

@@ -34,10 +34,17 @@ TITLE_WIDTH = 40
 BODY_SIZE = "40x12"
 APPEND_SIZE = "40x6"
 LINE_WIDTH = 60
-LINE_SIZE = "60x3"
+LINE_ROWS_MIN, LINE_ROWS_MAX = 3, 12
+CHARS_PER_ROW = 36  # about what a phone shows of a 60-wide box
+INSERT_SIZE = "60x6"
 BLANK_LINE = "(blank)"
 EMPTY_BODY = "The body is empty."
 LINE_RETYPE = "This line contains > and cannot be pre-filled. Retype it below."
+LINE_NOTE = [
+    "Long text wraps in this box but is still one line of the post.",
+    "Pressing Return starts a new line, and you then edit each line on its own.",
+    "This is because a NomadNet page cannot fill in a box with several lines.",
+]
 TITLE_RETYPE = "This title contains > and cannot be pre-filled. Retype it below."
 EDIT_ACTIONS = ("title", "append", "replace", "delline")
 LINE_MODES = ("edit", "insert")
@@ -86,6 +93,13 @@ def _sentence(message: str) -> str:
         return "Something went wrong."
     message = message[0].upper() + message[1:]
     return message if message[-1] in ".!?" else message + "."
+
+
+def _line_rows(line: str) -> int:
+    """Rows for the box that edits `line`: what it needs on a phone and one
+    to spare. A client scrolls or grows the box when that is not enough."""
+    needed = -(-len(line) // CHARS_PER_ROW) + 1
+    return max(LINE_ROWS_MIN, min(needed, LINE_ROWS_MAX))
 
 
 def _insert_point(after_line: int) -> str:
@@ -358,14 +372,16 @@ class AuthorPages:
 
     def _line_edit_screen(self, post: Post, line_no: int, line: str) -> str:
         lines = [f">>Line {line_no} of {self._label(post)}"]
+        size = f"{LINE_WIDTH}x{_line_rows(line)}"
         if render.prefillable(line):
-            lines.append(f"`<{LINE_WIDTH}|text`{line}>")
+            lines += [*LINE_NOTE, f"`<{size}|text`{line}>"]
         else:
             lines += [
                 "As written:",
                 render.literal_block(line),
                 LINE_RETYPE,
-                f"`<{LINE_SIZE}|text`>",
+                *LINE_NOTE,
+                f"`<{size}|text`>",
             ]
         lines += [render.DEPTH_RESET, "", self._line_links(post, "edit", line_no)]
         return self._page(lines)
@@ -373,7 +389,8 @@ class AuthorPages:
     def _line_insert_screen(self, post: Post, after_line: int) -> str:
         lines = [
             f">>Insert {_insert_point(after_line)} of {self._label(post)}",
-            f"`<{LINE_SIZE}|text`>",
+            *LINE_NOTE,
+            f"`<{INSERT_SIZE}|text`>",
             render.DEPTH_RESET,
             "",
             self._line_links(post, "insert", after_line),
