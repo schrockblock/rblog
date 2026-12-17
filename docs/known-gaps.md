@@ -4,7 +4,7 @@ What the tests do not cover, what is known to be wrong, and what the review
 left open. Nothing here has been softened. Read it with `scenario-matrix.md`
 (which lists every scenario) and `verified-constraints.md` (the evidence for
 NomadNet and RNS behaviour, taken from NomadNet 1.5.2 and RNS 1.6.2 on a
-desktop).
+desktop). Last updated 2026-12-16, after the first install on a router.
 
 ## 1. What the tests do not model
 
@@ -36,32 +36,49 @@ They do not model:
   `enable_transport = Yes`, no interface mode other than full, no packet loss
   or slow link. A 10 KB post over a slow interface is a manual step
   (`release-check.md` 7). A 20 000 byte field was tested over a local link only.
-- **RNS versions.** Tested on RNS 1.6.2. `pyproject.toml` asks for `rns>=1.4`
-  because the daemon was checked against RNS 1.4.1 by reading its source; it
-  was not run on 1.4.1 or any version other than 1.6.2. Stamp support is
-  detected by feature.
-- **The router.** Nothing has run on an ImmortalWrt router. Not tested there:
-  the aarch64 machine, Python 3.13, busybox, the procd script, the time the
-  address preparation takes, and whether `sqlite3` is installed. The OpenWrt
-  package list says `python3-light` lacks `sqlite3`; this was read from
-  package definitions, not tried on a device (`release-check.md` 0.1).
+- **RNS versions.** The test suite runs on RNS 1.6.2, and one router runs
+  the daemon on RNS 1.6.0. `pyproject.toml` asks for `rns>=1.4` because the
+  daemon was checked against RNS 1.4.1 by reading its source; it was not run
+  on 1.4.1 or any other version. Stamp support is detected by feature.
+- **The router.** rns-blog 0.1.0 has run on one router since 2026-12-13:
+  aarch64, ImmortalWrt 25.12.1, Python 3.13.9, RNS 1.6.0, NomadNet 1.5.0. It
+  was installed with `pip3 install --no-deps` from a wheel, with the
+  `python3-sqlite3` package present. The daemon starts under procd, prepares
+  its address, and stops and starts cleanly. The blog index, a home page
+  linking to it and the author address's "not recognised" page were fetched
+  there over real RNS links. Not done on a router: the test suite, the full
+  `release-check.md`, a reboot, a restart of `rnsd` under a running daemon,
+  measuring how long the address preparation takes, and installing straight
+  from the GitHub link (tried on a desktop only). No other router or OpenWrt
+  release was tried.
 - **The service files** `contrib/rns-blog.init` and `contrib/rns-blog.service`
-  are examples. Neither was run. That procd's plain `respawn` restarts the
-  daemon whatever its exit code, and that a retry limit of 0 means "never
-  give up", was read from procd's `service/instance.c` (current master), not
-  checked on a device or against the procd version ImmortalWrt ships.
+  are examples. The router above runs a script adapted from the first, with
+  its own paths, output sent to a log file, and the same `respawn` and
+  `term_timeout` settings; the file as shipped was not run. The systemd unit
+  was not run at all. That procd's plain `respawn` restarts the daemon
+  whatever its exit code, and that a retry limit of 0 means "never give up",
+  was read from procd's `service/instance.c` (current master); no crash or
+  early exit has been provoked on the router to check it.
 - **The device clock.** Post dates, and the listing delay, use the machine's
   clock at the moment of publishing. A router without a real-time clock that
   publishes before it has synced stores and shows that wrong date for good.
   The index no longer empties when the clock is behind (a post is withheld
   only while `0 <= now - first_published_at < listing_delay`, tested on both
   sides of each boundary), but nothing corrects a wrong date.
-- **rns-page-node.** Never tried. The README says "should work, untested".
-- **ReTiCaBrowser.** Not run. It cannot identify itself, so it cannot log in
-  to the author screens, and it ignores the `#!c=` cache header. Work for the
-  app, listed in `retica-browser-requirements.md`. Whether Return inserts a
-  line break in its multi-row field, and whether a long value scrolls or is
-  clipped, were not determined.
+- **rns-page-node.** Never tried as the page server in place of NomadNet.
+- **ReTiCaBrowser.** A version that identifies itself has logged in to the
+  author address on the router above, as reported by its user; versions that
+  do not identify get the "not recognised" page. `release-check.md` was not
+  worked through in it. When its source was read, before it could identify,
+  it ignored the `#!c=` cache header; that was not checked again. Whether
+  Return inserts a line break in its multi-row field, and whether a long
+  value scrolls or is clipped, were not determined.
+  `retica-browser-requirements.md` lists what the app needs, as of that
+  reading.
+- **The Markdown tools.** The converter and the import step have unit tests.
+  `tools/push_drafts.py` has none, because it needs a real host: it was run
+  twice by hand against the router above, once creating a draft and once
+  replacing it.
 - **Other NomadNet versions and other clients** (MeshChat, Sideband's page
   viewer, and so on) are untested.
 - **Large numbers of posts.** There is no pagination and no test of a long
@@ -138,7 +155,11 @@ Three consequences remain:
   blog title. It shows nothing to anyone who is not an author. There is no way
   to switch announcing off.
 - The test that proves the problem stays marked as expected to fail, because
-  rns-blog does not fix it, it only avoids it.
+  rns-blog does not fix it, it only avoids it. On a heavily overloaded
+  machine the first request can succeed, and the suite then reports the test
+  as failed (`XPASS(strict)`): seen in three runs at a load average of about
+  650, and not on the same machine at a load of 4. Why the load changes the
+  outcome was not traced.
 - After a daemon restart, a client that tried before the announce arrived may
   need to wait up to about a minute.
 
@@ -225,7 +246,10 @@ in plain words.
 
 ### Tests
 
-- **A 2-second timing bound in a daemon test may flake** on a loaded machine.
+- **A 2-second timing bound in a daemon test fails on an overloaded machine.**
+  `test_new_post_reaches_index_after_listing_delay` took 8 to 17 seconds to
+  publish at a load average of about 650, and passes at normal load. Tests
+  that start `rnsd` can also time out under that load.
 - **Two tests only fail under a broad mutation**, not a narrow one.
 - **The link round-trip test bypasses `world.follow`**, and the micron parser
   used by the screen tests lives in `tests/conftest.py`. Some render tests live
